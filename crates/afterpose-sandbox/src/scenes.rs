@@ -359,7 +359,11 @@ impl Reach {
                 soften: if self.soften { 0.97 } else { 1. },
                 twist_angle: Radians::ZERO,
                 weight: 1.,
-                use_exponential_soften: self.exponential,
+                soften_curve: if self.exponential {
+                    SoftenCurve::Exponential
+                } else {
+                    SoftenCurve::Rational
+                },
             },
         );
         let angle = sin(t * 3.) * 1.52;

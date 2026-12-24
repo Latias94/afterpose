@@ -45,7 +45,8 @@
 //! ```
 
 use crate::ik::{
-    AimIkParams, OffsetFallback, TwoBoneIkParams, apply_two_bone_ik_range, solve_aim_ik_raw,
+    AimIkParams, OffsetFallback, SoftenCurve, TwoBoneIkParams, apply_two_bone_ik_range,
+    solve_aim_ik_raw,
 };
 use crate::math::*;
 use crate::spring_damper::{
@@ -1274,7 +1275,7 @@ pub fn solve_foot_planting_legs(
                 soften: leg.soften,
                 twist_angle: Radians::ZERO,
                 weight: step.weight,
-                use_exponential_soften: false,
+                soften_curve: SoftenCurve::Rational,
             },
         );
         let normal = slope_normal(up, step.ground_normal_ws, config.max_slope);

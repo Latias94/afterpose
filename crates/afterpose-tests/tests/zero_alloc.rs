@@ -14,10 +14,10 @@ use afterpose::constraint::{
 use afterpose::foot_ik::{FootPlantingConfig, FootPlantingState, LegConfig, step_foot_planting};
 use afterpose::ik::{
     ChainIkConfig, ChainIkInitMode, ChainIkJointConfig, ClavicleReach, FullBodyPrePullParams,
-    LimbEffector, LookAtConfig, LookAtState, SpineBend, TwoBoneIkParams, UpperBodyCouplingParams,
-    apply_aim_ik_chain, apply_ccd, apply_clavicle_reach_and_chest_yaw, apply_fabrik,
-    apply_fabrik_tree, apply_look_at, apply_pelvis_pre_pull_and_slope_bend, apply_two_bone_ik,
-    solve_aim_ik_raw,
+    LimbEffector, LookAtConfig, LookAtState, SoftenCurve, SpineBend, TwoBoneIkParams,
+    UpperBodyCouplingParams, apply_aim_ik_chain, apply_ccd, apply_clavicle_reach_and_chest_yaw,
+    apply_fabrik, apply_fabrik_tree, apply_look_at, apply_pelvis_pre_pull_and_slope_bend,
+    apply_two_bone_ik, solve_aim_ik_raw,
 };
 use afterpose::inertialize::{InertializerConfig, InertializerState, TransitionMode};
 use afterpose::math::{quat_from_axis_angle, vec3_length};
@@ -403,7 +403,7 @@ fn all_core_solvers_perform_zero_heap_allocations_on_hot_path() {
                     mid_axis: Vec3::NEG_X,
                     twist_angle: Radians::ZERO,
                     soften: 0.97,
-                    use_exponential_soften: false,
+                    soften_curve: SoftenCurve::Rational,
                     weight: 1.0,
                 },
             );

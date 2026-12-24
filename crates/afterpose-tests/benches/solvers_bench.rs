@@ -321,7 +321,7 @@ fn bench_ik_and_constraints(c: &mut Criterion) {
         mid_axis: Vec3::Y,
         twist_angle: Radians::ZERO,
         soften: 0.97,
-        use_exponential_soften: false,
+        soften_curve: afterpose::ik::SoftenCurve::Rational,
         weight: 1.0,
     };
     group.bench_function("two_bone", |b| {

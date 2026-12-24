@@ -119,6 +119,17 @@ fn strict_rotation(basis: Mat3A) -> Option<Quat> {
     Some(extract_rotation_or_identity(orthogonal))
 }
 
+/// Distance-compression curve applied beyond [`TwoBoneIkParams::soften`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum SoftenCurve {
+    /// C¹ rational falloff (`1 - 256 / (alpha + 4)^4`) with unit slope at the threshold.
+    #[default]
+    Rational,
+    /// C¹ exponential falloff (`1 - exp(-alpha)`) with unit slope at the threshold.
+    Exponential,
+}
+
 /// A three-joint path and the model-space goal for its terminal joint.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -143,8 +154,8 @@ pub struct TwoBoneIkParams {
     pub twist_angle: Radians,
     /// Influence on both corrections, clamped to `[0, 1]`. Non-finite weights act as zero.
     pub weight: f32,
-    /// Use exponential distance falloff beyond `soften`. False selects the rational curve.
-    pub use_exponential_soften: bool,
+    /// Falloff curve applied beyond `soften` to avoid full-extension popping.
+    pub soften_curve: SoftenCurve,
 }
 
 /// Weighted corrections from the analytic solve. A failed solve returns two identities.
@@ -164,18 +175,19 @@ const NO_SOLUTION: TwoBoneIkResult = TwoBoneIkResult {
     reached: false,
 };
 
-fn soften_distance(d: f32, length: f32, soften: f32, exponential: bool) -> f32 {
+fn soften_distance(d: f32, length: f32, soften: f32, curve: SoftenCurve) -> f32 {
     let da = length * clamp(soften, 0.0, 1.0);
     let ds = length - da;
     if d <= da || ds <= EPS || d <= EPS {
         return d;
     }
     let alpha = (d - da) / ds;
-    let tail = if exponential {
-        exp(-alpha)
-    } else {
-        let square = (alpha + 4.0) * (alpha + 4.0);
-        256.0 / (square * square)
+    let tail = match curve {
+        SoftenCurve::Exponential => exp(-alpha),
+        SoftenCurve::Rational => {
+            let square = (alpha + 4.0) * (alpha + 4.0);
+            256.0 / (square * square)
+        }
     };
     da + ds * (1.0 - tail)
 }
@@ -255,7 +267,7 @@ fn scaled_bend(
     far = refine(far, -1.0);
     min = radius(near);
     max = radius(far);
-    let d = soften_distance(distance, max, params.soften, params.use_exponential_soften);
+    let d = soften_distance(distance, max, params.soften, params.soften_curve);
     if d >= max {
         return (lower(far), distance == max);
     }
@@ -303,7 +315,7 @@ fn solve_in_frame(
     }
     let (l1, l2, d0) = (sqrt(l1_sq), sqrt(l2_sq), sqrt(d_sq));
     let (min, max) = (abs(l1 - l2), l1 + l2);
-    let d = soften_distance(d0, max, params.soften, params.use_exponential_soften);
+    let d = soften_distance(d0, max, params.soften, params.soften_curve);
     let a = upper / l1;
     // Pick the bend plane before solving the law of cosines. Projecting the
     // preferred axis accommodates a pre-rotated middle joint or a twist bone.
@@ -498,7 +510,7 @@ mod tests {
             soften: 1.0,
             twist_angle: Radians::ZERO,
             weight: 1.0,
-            use_exponential_soften: false,
+            soften_curve: SoftenCurve::Rational,
         }
     }
     #[test]
@@ -641,8 +653,8 @@ mod tests {
     }
     #[test]
     fn soften_has_unit_slope_on_both_sides() {
-        for exponential in [false, true] {
-            let f = |x| soften_distance(x, 2.0, 0.5, exponential);
+        for curve in [SoftenCurve::Rational, SoftenCurve::Exponential] {
+            let f = |x| soften_distance(x, 2.0, 0.5, curve);
             assert_eq!(f(1.0), 1.0);
             for h in [-0.001, 0.001] {
                 assert!(abs((f(1.0 + h) - 1.0) / h - 1.0) < 0.002);

@@ -12,7 +12,7 @@ Set `TwoBoneIkParams::start`, `mid` and `end` to the shoulder, elbow and wrist. 
 
 ```rust
 params.soften = 0.97;
-params.use_exponential_soften = true;
+params.soften_curve = afterpose::ik::SoftenCurve::Exponential;
 params.weight = 1.0;
 let reached = afterpose::ik::apply_two_bone_ik(&rig, &mut pose, &params);
 ```

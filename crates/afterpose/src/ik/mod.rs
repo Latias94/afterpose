@@ -12,7 +12,7 @@
 //!
 //! ```
 //! use afterpose::{BoneId, Pose, Radians, SkeletonBuilder, Transform};
-//! use afterpose::ik::{TwoBoneIkParams, apply_two_bone_ik};
+//! use afterpose::ik::{SoftenCurve, TwoBoneIkParams, apply_two_bone_ik};
 //! use glam::Vec3;
 //!
 //! let mut builder = SkeletonBuilder::new(Default::default());
@@ -24,7 +24,7 @@
 //! let goal = TwoBoneIkParams {
 //!     start: BoneId(0), mid: BoneId(1), end: BoneId(2),
 //!     target: Vec3::X + Vec3::Z, pole_vector: Vec3::Y, mid_axis: Vec3::Z,
-//!     soften: 1.0, twist_angle: Radians::ZERO, weight: 1.0, use_exponential_soften: false,
+//!     soften: 1.0, twist_angle: Radians::ZERO, weight: 1.0, soften_curve: SoftenCurve::Rational,
 //! };
 //! assert!(apply_two_bone_ik(&rig, &mut pose, &goal));
 //! let wrist = pose.model_lazy(&rig, goal.end);

@@ -337,7 +337,7 @@ mod tests {
                 soften: 1.0,
                 twist_angle: Radians::ZERO,
                 weight: 1.0,
-                use_exponential_soften: false,
+                soften_curve: crate::ik::SoftenCurve::Rational,
             };
             assert!(apply_two_bone_ik(&s, &mut pose, &cfg));
             near(
