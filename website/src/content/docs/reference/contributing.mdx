@@ -7,7 +7,7 @@ description: Validate clean-room solver changes, deterministic math, allocation 
 
 Describe the input pose, coordinate basis, target, time step and expected invariant. For a singularity, include samples on both sides of the boundary. For rollback, record the first tick that diverges. Use a minimal asset-independent skeleton so a reviewer can run the test without a DCC tool.
 
-Derive changes from public specifications and mathematical descriptions. Keep implementations clean-room and cite the formula or specification you used. The [architecture notes](https://github.com/Latias94/afterpose/blob/main/ARCHITECTURE_RESEARCH.md) document design decisions. Preserve safe Rust in runtime crates and route sensitive operations through `afterpose::math`.
+Derive changes from public specifications and mathematical descriptions. Keep implementations clean-room and cite the formula or specification you used. Preserve safe Rust in runtime crates and route sensitive operations through `afterpose::math`.
 
 ## Run the checks
 

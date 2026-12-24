@@ -247,8 +247,6 @@ RUSTFLAGS="-C target-feature=+simd128" cargo check -p afterpose-motion-matching 
 
 ## Architecture & Acknowledgments
 
-Design notes, mathematical derivations, singularity guards, and cross-ISA determinism notes are documented in [`ARCHITECTURE_RESEARCH.md`](https://github.com/Latias94/afterpose/blob/main/ARCHITECTURE_RESEARCH.md).
-
 `afterpose` is a clean-room pure Rust design inspired by mathematical formulations and public specifications from the open-source animation community, including:
 - **ozz-animation** (MIT) — analytical two-bone softening & aim IK math
 - **Daniel Holden's Motion Matching / Inertialization** (MIT) — exact critically damped springs, inertialization, and AABB pose search
