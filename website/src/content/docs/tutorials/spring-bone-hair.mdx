@@ -1,0 +1,66 @@
+---
+title: Spring Bone hair and cloth
+description: Build linked strands with colliders, fixed steps and procedural wind.
+---
+import SandboxLink from '../../../components/SandboxLink.astro';
+
+A loose hair strand needs a parent sequence. A cape also needs lateral links between neighboring sequences. Put strands that share XPBD constraints in **one** `SpringChainConfig` because constraint indices are chain-local.
+
+## Build two linked strands
+
+This minimal rig attaches two independent roots to a head and joins their ends. The rest width is the distance between the attachment points.
+
+```rust
+use afterpose::{CoordSystem, NoopDebugSink, Pose, SkeletonBuilder, Transform};
+use afterpose::spring_bone::*;
+use glam::Vec3;
+
+fn main() {
+    let mut bones = SkeletonBuilder::new(CoordSystem::RH_Y_UP);
+    let head = bones.add_bone(None, Transform::IDENTITY);
+    let roots = [-0.05, 0.05].map(|x| bones.add_bone(Some(head),
+        Transform::from_translation(Vec3::new(x, 0.0, 0.14))));
+    let (rig, remap) = bones.build().unwrap();
+    let head = remap.old_to_new[head as usize];
+    let mut builder = SpringRigBuilder::new(&rig);
+    builder.add_collider(SpringColliderConfig {
+        bone: head,
+        shape: ColliderShape::Sphere { offset: Vec3::ZERO, radius: 0.1, inside: false },
+    });
+    let mut cloth = SpringChainConfig::new(roots.map(|i|
+        SpringNodeConfig::new(remap.old_to_new[i as usize], None, Vec3::NEG_Y)));
+    cloth.dummy_tip_length = 0.2;
+    cloth.sim_space = SimSpace::CenterBone { bone: head, reflect_root_motion: false };
+    cloth.constraints.push(XpbdDistanceConstraintConfig {
+        node_a: 0, node_b: 1, rest_length: 0.1, compliance: COMPLIANCE_CLOTH,
+    });
+    builder.add_chain(cloth);
+    let springs = builder.build().unwrap();
+    let mut particles = SpringRigState::new(&springs);
+    let mut pose = Pose::from_rest(&rig);
+    let wind = ProceduralWindConfig {
+        base_direction: Vec3::X, sway_force: 1.5, tip_phase_delay: 0.1,
+        random_force: 0.3, seed: 17, ..Default::default()
+    };
+    let forces = ExternalForceInput { procedural_wind: Some(&wind), ..Default::default() };
+    for _ in 0..120 {
+        pose.reset_to_rest(&rig, glam::Affine3A::IDENTITY).unwrap();
+        step_spring_bones(&rig, &mut pose, &springs, &mut particles,
+            &forces, 1.0 / 60.0, &mut NoopDebugSink);
+    }
+}
+```
+
+## Grow the rig
+
+For two four-node strands, use parents `None, 0, 1, 2` and `None, 4, 5, 6` with each numeric parent wrapped in `Some`. Link `i` to `i + 4` at the desired depths. Increase compliance for more stretch. For loose hair, remove the lateral constraints. Attach capsules to the shoulders and a plane to the back to test collision response.
+
+## Choose how motion reaches the tips
+
+- `SimSpace::World` keeps the particles in the world as the character moves.
+- `SimSpace::CharacterRoot` provides per-axis `move_scale`, `teleport_distance` and `teleport_angle` for root travel.
+- `SimSpace::CenterBone` follows a head or chest. Turn on `reflect_root_motion` to include root inertia.
+
+The procedural wind field comes from `ExternalForceInput::wind_at(time, depth)`. Combine `ProceduralWindConfig` with `constant_wind` and timed `WindGust` entries. Sample a fresh animation pose before each display step so last frame's solved rotations do not become this frame's targets.
+
+<SandboxLink scene="spring-bone">Try wind and simulation spaces</SandboxLink>

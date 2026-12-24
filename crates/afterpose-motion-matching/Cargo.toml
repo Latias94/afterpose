@@ -1,0 +1,36 @@
+[package]
+name = "afterpose-motion-matching"
+description = "Engine-agnostic, deterministic Motion Matching database, isotropic normalization, and clip-aligned 2-level AABB search for afterpose."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/afterpose-motion-matching"
+readme = "../../README.md"
+keywords = ["motion-matching", "animation", "skeletal", "deterministic", "gamedev"]
+categories.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = ["std"]
+std = ["afterpose/std", "glam/std"]
+libm = ["afterpose/libm"]
+deterministic = ["libm", "afterpose/deterministic"]
+serde = ["dep:serde", "afterpose/serde", "glam/serde"]
+
+[dependencies]
+afterpose.workspace = true
+glam.workspace = true
+serde = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json = "1"
+
+[lints]
+workspace = true

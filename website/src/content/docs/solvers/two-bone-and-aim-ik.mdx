@@ -1,0 +1,33 @@
+---
+title: Two-Bone and Aim IK
+description: Tune reach, pole direction, scale handling and offset-ray aiming.
+---
+import SandboxLink from '../../../components/SandboxLink.astro';
+
+<SandboxLink scene="two-bone">Test arm extension</SandboxLink>
+
+## Reach with a stable elbow
+
+Set `TwoBoneIkParams::start`, `mid` and `end` to the shoulder, elbow and wrist. `target` is a model-space point. `pole_vector` is a model-space direction toward the preferred bend. `mid_axis` is the hinge axis in elbow-local space. A target close to the pole direction can leave the bend plane poorly defined. Move the pole off the reach line before adjusting twist.
+
+```rust
+params.soften = 0.97;
+params.use_exponential_soften = true;
+params.weight = 1.0;
+let reached = afterpose::ik::apply_two_bone_ik(&rig, &mut pose, &params);
+```
+
+At 0.97, soft reach begins at 97% of total length. Both exponential and rational tails meet the linear region with matching slope for C¹ softening. Set `soften` to 1 to disable it. A softened solution can move the joints while returning `false` for exact reach.
+
+## Keep scale in the right place
+
+`apply_two_bone_ik` refreshes the full start subtree. Use `apply_two_bone_ik_range` for an imminent ankle pass. For mirrored or non-uniform scales prefer the pose-level path, which can check a trial FK result. `solve_two_bone_ik_raw` expects start and mid rotation frames without each joint's own local scale, with scale retained in FK positions. Right-multiply the returned local corrections. Singular frames produce identity corrections.
+
+## Aim from an offset
+
+For a barrel or eye, configure `AimIkParams` with local `forward`, `up` and `offset`, then provide a model-space target and pole direction. `apply_aim_ik_chain` propagates a corrected ray up the ancestor chain. A very close target can be unreachable from the offset ray.
+
+- `OffsetFallback::Strict` leaves the joint untouched on a miss.
+- `OffsetFallback::FallbackOrigin` aims from the origin and eases back to the full offset over the first 25% of radius beyond closest approach.
+
+In the arm scene toggle **Clavicle Coupling** and **Forearm Roll** independently to distinguish added reach from twist transfer.

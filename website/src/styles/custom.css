@@ -1,0 +1,151 @@
+:root, :root[data-theme='dark'] {
+  --sl-color-bg: #090c12;
+  --surface: #10141e;
+  --raised: #161c29;
+  --cyan: #22d3ee;
+  --teal: #0891b2;
+  --target: #f59e0b;
+  --pole: #a78bfa;
+  --ink: #090c12;
+  --line: #283346;
+  --muted: #a6b5cc;
+  --sl-color-white: #eff6ff;
+  --sl-color-text: #c8d3e4;
+  --sl-color-accent-low: #10303e;
+  --sl-color-accent-high: #a5f3fc;
+}
+:root[data-theme='light'] {
+  --sl-color-bg: #f6f8fb;
+  --surface: #fff;
+  --raised: #ecf1f8;
+  --cyan: #0e7490;
+  --teal: #0e7490;
+  --target: #b45309;
+  --pole: #6d28d9;
+  --ink: #fff;
+  --line: #ccd8e6;
+  --muted: #47566e;
+  --sl-color-white: #10192a;
+  --sl-color-text: #29364a;
+  --sl-color-accent-high: #12475a;
+  --sl-color-accent-low: #d7f4fa;
+}
+:root, :root[data-theme] {
+  --sl-color-bg-nav: var(--surface);
+  --sl-color-bg-sidebar: var(--sl-color-bg);
+  --sl-color-bg-inline-code: var(--raised);
+  --sl-color-hairline-shade: var(--line);
+  --sl-color-hairline-light: var(--line);
+  --sl-color-gray-3: var(--muted);
+  --sl-color-accent: var(--cyan);
+  --sl-color-text-accent: var(--cyan);
+  --sl-font: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --sl-font-mono: 'SFMono-Regular', Consolas, monospace;
+}
+:root[data-has-hero] { --sl-content-width: 76rem }
+:focus-visible { outline: 3px solid var(--cyan); outline-offset: 4px }
+.site-title { gap: .5rem; letter-spacing: -.04em; color: var(--sl-color-white); font-size: 1.45rem; font-weight: 750 }
+.site-title img { height: 2.2rem }
+.project-links, .actions, .trust, .eyebrow { display: flex; align-items: center; gap: .65rem; flex-wrap: wrap }
+.project-links a, .sandbox-link, .actions a {
+  display: inline-flex; align-items: center; justify-content: center; gap: .4rem;
+  padding: .42rem .86rem; border: 1px solid var(--line); border-radius: 3rem;
+  text-decoration: none; font-size: .85rem; line-height: 1.4; font-weight: 650; color: var(--sl-color-white);
+}
+.actions a, .sl-markdown-content .sandbox-link { padding: .78rem 1.15rem; font-size: .97rem }
+.project-links .sandbox-link, .actions .start, .sl-markdown-content .sandbox-link { background: var(--cyan); color: var(--ink); border-color: var(--cyan) }
+.actions .sandbox-link { color: var(--cyan); border-color: var(--teal) }
+.actions a:hover, .project-links a:hover, .sl-markdown-content .sandbox-link:hover { box-shadow: 0 0 0 2px var(--teal) }
+.sl-markdown-content table { display: block; overflow-x: auto; font-variant-numeric: tabular-nums; font-size: .92rem; line-height: 1.55 }
+.sl-markdown-content :is(td,th) { padding: .72rem; border-color: var(--line); vertical-align: top }
+.sl-markdown-content th { background: var(--raised); color: var(--sl-color-white); white-space: nowrap }
+.sl-markdown-content tbody tr:nth-child(even), .diagram { background: var(--surface) }
+.sl-markdown-content td[style*="text-align: right"] { white-space: nowrap }
+.sl-markdown-content td code { overflow-wrap: anywhere }
+.diagram { padding: 1rem; border: 1px solid var(--line); border-radius: .85rem }
+.diagram {
+  --mermaid-mainBkg: var(--raised);
+  --mermaid-nodeBorder: var(--cyan);
+  --mermaid-nodeTextColor: var(--sl-color-white);
+  --mermaid-lineColor: var(--muted);
+  --mermaid-background: var(--surface);
+  --mermaid-flowchartEdgeLabelColor: var(--target);
+  --mermaid-dropShadow: none;
+}
+.diagram pre { border: 0; margin: 0; background: transparent; padding: 0; overflow-x: auto }
+.diagram svg { margin: auto; min-width: min(100%, 23rem); display: block }
+.diagram figcaption { text-align: center; font-size: .9rem; color: var(--muted) }
+.intro, .workbench { display: grid; grid-template-columns: 1.07fr 1fr; gap: 2rem; align-items: center }
+.intro { padding: clamp(1.5rem, 4vw, 4rem) 0 1.5rem }
+.eyebrow, .trust, .pipeline { color: var(--muted); font: 500 .8rem/1.5 var(--sl-font-mono) }
+.license { white-space: nowrap }
+.intro h1 { margin: 1.3rem 0; color: var(--sl-color-white); font-size: clamp(2.4rem, 4.3vw, 3.75rem); line-height: 1.055; letter-spacing: -.052em; font-weight: 760; text-wrap: balance }
+.intro h1 span { display: block; color: var(--cyan) }
+.intro p { margin: 0 0 1.8rem; color: var(--muted); font-size: 1.15rem; line-height: 1.6; max-width: 48ch }
+.rig { color: var(--cyan); width: 100%; background: radial-gradient(ellipse, color-mix(in srgb, var(--teal) 12%, transparent), transparent 70%) }
+.trust { justify-content: space-around; padding: 1.15rem 0; list-style: none; border-block: 1px solid var(--line); margin-bottom: 3rem }
+.trust li::before { content: '✓'; margin-right: .65em; color: var(--cyan) }
+.workbench { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: clamp(1rem, 4vw, 4rem); align-items: start }
+.code-card { background: var(--surface); border: 1px solid var(--line); border-radius: 1rem; overflow: hidden; padding: .25rem 1rem 1rem; min-height: 23rem }
+.code-card [role='tab'] { font-size: .9rem }
+.code-card .expressive-code pre { font-size: .9rem }
+.sl-markdown-content :is(.workflows,.band) h2 { font-size: clamp(1.5rem, 2.4vw, 2rem); letter-spacing: -.035em; margin: 0 }
+.workflows, .explore, .metrics { display: grid; gap: .8rem }
+.sl-link-card, .metrics > div { background: var(--surface); border: 1px solid var(--line); padding: 1.2rem; border-radius: .8rem; box-shadow: none }
+.sl-link-card .description, .band p, .metrics > div { color: var(--muted) }
+.sl-link-card:hover { background: var(--raised); border-color: var(--teal) }
+.sl-link-card .icon { color: var(--cyan) }
+.workflows .sl-link-card { padding: .75rem 1.1rem }
+.workflows .stack { gap: .14rem }
+.workflows .title { font-size: 1.05rem }
+.workflows .description { font-size: .94rem }
+.sl-markdown-content :is(.workflows,.explore,.metrics,.pipeline) > * { margin: 0 }
+.sl-markdown-content .band { margin-top: 3rem; padding-top: 2.4rem; border-top: 1px solid var(--line) }
+.band p { margin: .55rem 0 1.5rem }
+.metrics { grid-template-columns: repeat(4, 1fr); margin-bottom: 1.25rem }
+.metrics > div { font-size: .92rem; line-height: 1.55 }
+.metrics strong { display: block; font-size: 2rem; color: var(--cyan); letter-spacing: -.045em; font-variant-numeric: tabular-nums }
+.metrics > div:nth-child(2) strong { color: var(--target) }
+.metrics > div:nth-child(3) strong { color: var(--pole) }
+.metrics b { display: block; color: var(--sl-color-white); margin: .55rem 0 }
+.pipeline { display: grid; grid-template-columns: 7fr 1.25fr; gap: 1rem; color: var(--cyan) }
+.pipeline > div + div { color: var(--pole) }
+.pipeline ol { margin-top: .55rem; padding: 0; display: flex; flex-wrap: wrap; gap: .3rem; list-style: none }
+.pipeline ol li { margin: 0; flex: 1 0 6rem; background: var(--surface); padding: .7rem; border-top: 2px solid currentColor; font: 600 .9rem/1.5 var(--sl-font) }
+.pipeline b { display: block; color: var(--muted); font: .8rem/1.8 var(--sl-font-mono) }
+.explore { grid-template-columns: repeat(3, 1fr) }
+@media (max-width: 64rem) {
+  .metrics, .explore { grid-template-columns: repeat(2, 1fr) }
+  .workbench, .pipeline { grid-template-columns: minmax(0, 1fr) }
+  .rig { max-width: 29rem; justify-self: center }
+  .intro { gap: 1rem }
+  .code-card { min-height: 0 }
+  .project-links { gap: .4rem }
+  .project-links a { padding: .4rem .6rem }
+}
+@media (min-width: 50rem) and (max-width: 61rem) {
+  .header .project-links { flex-wrap: nowrap; white-space: nowrap }
+  .header button[data-open-modal] > :is(kbd, span) { display: none }
+  .header button[data-open-modal] { width: 2.5rem; padding: 0; justify-content: center }
+  .header { grid-template-columns: auto 1fr auto }
+}
+@media (max-width: 57rem) {
+  .intro { grid-template-columns: minmax(0, 1fr) }
+}
+@media (max-width: 49.99rem) {
+  [data-has-hero] .header .right-group { display: flex }
+  [data-has-hero] .header .social-icons { display: none }
+  [data-has-hero] .title-wrapper { margin-inline-end: auto }
+}
+@media (max-width: 36rem) {
+  .metrics, .explore { grid-template-columns: 1fr }
+  .eyebrow { font-size: .7rem; display: block }
+  .eyebrow img { display: none }
+  .trust { justify-content: start; font-size: .72rem; margin-bottom: 1.8rem }
+  .actions a { font-size: .88rem; padding: .6rem .8rem }
+  .code-card { padding-inline: .5rem }
+  .diagram { padding: .5rem }
+  .sl-markdown-content td:has(br) { min-width: 13rem }
+  .actions a:last-child { border: 0; padding-inline: 0 }
+  .intro h1 { font-size: clamp(2rem, 9.6vw, 2.4rem) }
+}

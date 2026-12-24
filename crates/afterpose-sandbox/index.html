@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>afterpose — Interactive Pose Post-Processing Sandbox</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #12161e;
+      color: #e6ebf5;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+      outline: none;
+      touch-action: none;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="afterpose-canvas" tabindex="0" aria-label="Pose sandbox, keys 1 to 7 select a scene, Space pauses and R resets the view"></canvas>
+  <script type="module">
+    import init from "./pkg/afterpose_sandbox.js";
+    const canvas = document.getElementById("afterpose-canvas");
+    canvas.addEventListener("contextmenu", event => event.preventDefault());
+    await init();
+    canvas.focus();
+  </script>
+</body>
+</html>

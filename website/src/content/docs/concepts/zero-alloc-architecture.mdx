@@ -1,0 +1,31 @@
+---
+title: Zero-allocation architecture
+description: Reserve solver memory at load time and verify per-tick allocations.
+---
+
+The allocation boundary is character setup. A zero-allocation frame can still read and write sizeable heap buffers. Keeping their shape stable is what makes restore and solve costs predictable.
+
+## Assign ownership
+
+| Lifetime | Examples | Rule |
+| --- | --- | --- |
+| Shared rig and content | `Skeleton`, `NodeConstraintPlan`, `SpringRigConfig`, `MotionDatabase` | Build and validate when loading content. |
+| Per character | `Pose`, `InertializerState`, `FootPlantingState`, `MatcherState` | Keep history across ticks and reserve matching snapshot slots. |
+| Per concurrent solve | `SolverScratch`, `SearchScratch` | Reuse once the previous result is consumed. |
+| Renderer | Inverse bind transforms and `Mat4` output | Allocate one element per bone in DFS order. |
+
+`SolverScratch::with_capacity(n)` needs the longest chain for sequential solves or the sum of active branch lengths for Tree FABRIK. `SearchScratch::new(db.schema())` sizes query and channel buffers. A result's cost slice borrows that scratch.
+
+`Pose::copy_from` copies the root, local slice, model slice and dirty bits into matching storage. A different bone count is a programming error. Rebuild incompatible slots when swapping rigs or changing cooldown history size.
+
+## Include the physics adapter in the budget
+
+The Rapier bridge streams filtered BVH candidates. Initial sphere penetration against balls, cuboids, capsules and half-spaces uses analytical contact recovery. Other shapes may reach allocating Parry routines. Check custom dispatchers, filters and debugging sinks with the workload you ship.
+
+## Verify after warm-up
+
+The [allocation test](https://github.com/Latias94/afterpose/blob/main/crates/afterpose-tests/tests/zero_alloc.rs) wraps `GlobalAlloc` with a thread-local counter, enables counting around ten hot ticks and checks restore separately. It also exercises moving carriers, recorded queries and penetrating casts. The counter covers the calling thread. Rendering, asset import and application logging have their own budgets.
+
+```bash
+cargo nextest run --locked -p afterpose-tests --test zero_alloc
+```

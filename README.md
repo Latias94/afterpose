@@ -1,0 +1,256 @@
+# afterpose
+
+**Engine-agnostic, asset-format-agnostic, `#![no_std]` + `alloc` character skeletal pose post-processing pipeline in pure Rust.**
+
+`afterpose` sits in the *"last mile"* between upstream animation sampling/blending and downstream GPU skinning matrix generation. It is built for games, simulations, and custom engines that demand deterministic rollback safety, zero per-frame heap allocations, `#![forbid(unsafe_code)]`, and clean decoupling from any game engine, physics engine, or file format.
+
+[![CI](https://github.com/Latias94/afterpose/actions/workflows/ci.yml/badge.svg)](https://github.com/Latias94/afterpose/actions/workflows/ci.yml)
+[![Crates.io](https://img.shields.io/crates/v/afterpose.svg)](https://crates.io/crates/afterpose)
+[![docs.rs](https://docs.rs/afterpose/badge.svg)](https://docs.rs/afterpose)
+[![Docs & Live Sandbox](https://img.shields.io/badge/docs%20%26%20sandbox-latias94.github.io-0891b2.svg)](https://latias94.github.io/afterpose/)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+
+The [Host Engine Integration Guide](https://latias94.github.io/afterpose/tutorials/host-engine-integration/) shows how to gather ECS transforms directly, write skinning palettes in each mesh's glTF joint order, rebase a floating origin and feed nearby scene colliders to Spring Bone.
+
+---
+
+## Core Design Pillars
+
+- **Minimal dependencies & maximum portability**: Core crates depend only on [`glam`](https://crates.io/crates/glam) `0.34` (`f32`) plus optional `libm`, `serde`, `bytemuck`, and `mint`. Supports **Stable Rust** (`edition = "2024"`, core MSRV `1.85`), **WebAssembly** (`wasm32-unknown-unknown`, scalar and `+simd128`), and **`#![no_std]` + `alloc`** with **`#![forbid(unsafe_code)]`**.
+- **Host-friendly SIMD & cross-ISA determinism**: Core crates **never** enable `glam/scalar-math`, `glam/libm`, or nightly `glam/core-simd`, preserving your host renderer's 16-byte SIMD alignment (`Affine3A`, `Vec3A`). With the `deterministic` (`libm`) feature enabled, all transcendentals and cross-ISA diverging operations (FMA, quaternion ops, matrix inverse) are routed through `afterpose::math`, with software deadzones preventing subnormal FTZ/DAZ drift.
+- **Rollback-first architecture**: Zero random-hash containers (`HashMap`/`HashSet`) in core runtime; skeletons use dense DFS pre-order `u16` `BoneId` slices with Nested Set `subtree_end` bounds for O(subtree) incremental FK updates. Immutable `Config` is strictly separated from `Clone + PartialEq + Serialize/Deserialize` runtime `State` with in-place zero-allocation `copy_from`.
+- **Zero-allocation hot paths**: Verified with a strict thread-local counting `GlobalAlloc` integration test asserting **0 heap allocations** across every solver in the full single-frame pipeline.
+- **Physics-engine decoupling**: Ground probing uses a minimal [`SpatialQuery`](crates/afterpose/src/spatial_query.rs) trait (raycast, optional sphere-cast with explicit `Unsupported` vs `Miss`, and `CarrierId` transforms for moving/tilting platforms) plus [`RecordedSpatialQuery`](crates/afterpose/src/spatial_query.rs) for deterministic replays.
+
+---
+
+## Workspace Crates
+
+The minimum supported Rust version (MSRV) is **1.85** for `afterpose` and `afterpose-motion-matching`, **1.89** for `afterpose-rapier3d` and the `afterpose-tests` integration suite, and **1.95** for `afterpose-sandbox`. Commands that build the entire workspace include the sandbox and require Rust 1.95 or newer.
+
+| Crate | Description | `no_std` | `forbid(unsafe)` |
+|---|---|:---:|:---:|
+| [`afterpose`](crates/afterpose) | Core skeletal pose post-processing pipeline: Skeleton/Pose/FK, Spring Damper, Pose Inertialization (`Spring` & `DeadBlend`), Two-Bone/Aim/Look-At/FABRIK/Tree-FABRIK/CCD IK, Full-Body Coupling, Node Constraints (`VRMC_node_constraint`), Unified Spring Bone Physics, Bipedal Foot-Planting IK, Angular Velocity Limiter, and `PosePipeline`. | Yes (`alloc`) | Yes |
+| [`afterpose-motion-matching`](crates/afterpose-motion-matching) | Standalone deterministic Motion Matching: seconds-based `FeatureSchema`, shared multi-DB isotropic `NormalizationSet`, clip-aligned 2-level 64/16 `AabbIndex` with `BlockTransition` and tag bitmasks, exact optimality under negative continuing bias, white-box `CostBreakdown`, spring `TrajectoryPredictor`, and Tier 1 rollback `MatcherState`. | Yes (`alloc`) | Yes |
+| [`afterpose-rapier3d`](crates/afterpose-rapier3d) | Thin, zero-allocation [`SpatialQuery`](crates/afterpose/src/spatial_query.rs) bridge for [`rapier3d`](https://crates.io/crates/rapier3d) `0.36` with deterministic equal-distance tie-breaking, exact initial-penetration contact recovery, and generation-validated `CarrierId` tracking for moving/tilting platforms. | `std` | Yes |
+| [`afterpose-sandbox`](crates/afterpose-sandbox) | Cross-platform (`Native` + `wasm32-unknown-unknown`) interactive 3D visual debugger built with `wgpu 30`, `winit 0.30`, and `egui 0.38`, featuring 7 interactive scenes, `DebugSink` gizmos, offscreen Retina PNG capture, and `.glb`/`.gltf` skeleton drag-and-drop preview. | `std` | Yes |
+| [`afterpose-tests`](crates/afterpose-tests) | Cross-crate integration harness: end-to-end 7-stage pipeline with live Rapier elevator, 60-tick rollback bit-exactness, deterministic bit-hash stability, and strict `GlobalAlloc` zero-allocation verification. | `std` | Tests only |
+
+---
+
+## Feature Flags (`afterpose`)
+
+| Feature | Default | Description |
+|---|:---:|---|
+| `std` | Yes | Uses `std` math backend unless `libm` / `deterministic` is also enabled. |
+| `libm` | No | Routes all transcendentals through pure-Rust `libm` (enables `#![no_std]`). |
+| `deterministic` | No | Enables `libm` and guarantees cross-OS / cross-ISA bit-reproducible math. |
+| `serde` | No | Validated `Serialize` / `Deserialize` DTOs for configs, skeletons, and rollback snapshots. |
+| `bytemuck` | No | Zero-copy `Pod` / `Zeroable` for 48-byte `#[repr(C, align(16))]` `Transform`. |
+| `mint` | No | Interoperability conversions with `mint` math types. |
+
+> **Note:** Either `std` or `libm` (`deterministic`) must be enabled. For `#![no_std]` or cross-platform rollback netcode:
+> ```toml
+> afterpose = { version = "0.1", default-features = false, features = ["deterministic", "serde"] }
+> ```
+
+---
+
+## Single-Frame Pipeline Order
+
+`afterpose` models a clean 2-tier deterministic pipeline separating gameplay-authoritative Tier 1 state (snapshotted on rollback) from visual-only Tier 2 secondary physics (compensated via `SpringRigState::compensate_rollback_shift`):
+
+```text
+Upstream Animation / Motion Matching
+  │
+  ▼  Stage 0  Gather local TRS + Pose root
+  ▼  Stage 1  Pose Inertialization (Spring C¹ / DeadBlend) → single FK pass
+  ▼  Stage 2  Foot-Planting Probe (read pre-IK pose once for both legs)
+  ▼  Stage 3  Pelvis Drop + Full-Body Pre-Pull / Slope Spine Bend
+  ▼  Stage 4  Limb IK (Two-Bone Soften, FABRIK / Tree-FABRIK / CCD) + Clavicle Reach
+  ▼  Stage 5  Aim / Look-At (Behind-Head Anti-Flip) + Node Constraints (Roll/Aim/Rot)
+  ▼  Stage 6  Tier 1 Angular Velocity Limit
+  ▼  Stage 7  Tier 2 Spring Bone Physics (display frames only; rollback shift compensated)
+  │
+  ▼  Finalize rotations & write GPU skinning matrices (`Pose::write_skin_matrices`)
+```
+
+---
+
+## Quick Start
+
+Add `afterpose` and `glam` `0.34` to your dependencies so the math types match.
+
+```rust
+use afterpose::foot_ik::{FootPlantingConfig, FootPlantingState, LegConfig, step_foot_planting};
+use afterpose::inertialize::{InertializerConfig, InertializerState};
+use afterpose::pipeline::PosePipeline;
+use afterpose::{
+    CoordSystem, NoopDebugSink, Pose, RaycastFn, RaycastHit, SkeletonBuilder, Transform,
+};
+use glam::{Affine3A, Vec3};
+
+// 1. Build a DFS pre-order skeleton once (supports RH/LH and Y-up/Z-up).
+let mut builder = SkeletonBuilder::new(CoordSystem::RH_Y_UP);
+let root = builder.add_bone(None, Transform::IDENTITY);
+let pelvis = builder.add_bone(Some(root), Transform::from_translation(Vec3::Y));
+let l_hip = builder.add_bone(Some(pelvis), Transform::from_translation(Vec3::new(-0.13, 0.0, 0.0)));
+let l_knee = builder.add_bone(Some(l_hip), Transform::from_translation(Vec3::new(0.0, -0.46, -0.10)));
+let l_ankle = builder.add_bone(Some(l_knee), Transform::from_translation(Vec3::new(0.0, -0.46, 0.10)));
+let r_hip = builder.add_bone(Some(pelvis), Transform::from_translation(Vec3::new(0.13, 0.0, 0.0)));
+let r_knee = builder.add_bone(Some(r_hip), Transform::from_translation(Vec3::new(0.0, -0.46, -0.10)));
+let r_ankle = builder.add_bone(Some(r_knee), Transform::from_translation(Vec3::new(0.0, -0.46, 0.10)));
+let (skeleton, remap) = builder.build().unwrap();
+let id = |b: u16| remap.old_to_new[b as usize];
+
+// 2. Allocate reusable Pose and rollback-ready States once.
+let mut pose = Pose::from_rest(&skeleton);
+let inert_cfg = InertializerConfig::default();
+let mut inert_state = InertializerState::new(&skeleton, inert_cfg.mode);
+let foot_cfg = FootPlantingConfig {
+    pelvis: id(pelvis),
+    legs: [
+        LegConfig { hip: id(l_hip), knee: id(l_knee), ankle: id(l_ankle), ..Default::default() },
+        LegConfig { hip: id(r_hip), knee: id(r_knee), ankle: id(r_ankle), ..Default::default() },
+    ],
+    ..Default::default()
+};
+let mut foot_state = FootPlantingState::default();
+let floor = RaycastFn(|origin: Vec3, dir: Vec3, max_dist: f32| {
+    let t = -origin.y / dir.y;
+    (0.0..=max_dist).contains(&t).then_some(RaycastHit {
+        distance: t,
+        point: origin + dir * t,
+        normal: Vec3::Y,
+        carrier_id: None,
+    })
+});
+
+// 3. Execute a zero-allocation post-processing frame.
+let mut frame = PosePipeline::new(&skeleton, &mut pose, 1.0 / 60.0);
+frame.gather(Affine3A::IDENTITY, skeleton.rest_locals()).unwrap();
+frame.stage(|_, p, dt| inert_state.update(&inert_cfg, p, None, dt));
+frame.refresh_models();
+frame.stage(|s, p, dt| {
+    step_foot_planting(s, p, &foot_cfg, &mut foot_state, &floor, [Some(true); 2], dt, &mut NoopDebugSink)
+});
+let final_pose = frame.finish();
+assert!(final_pose.locals().iter().all(|t| t.is_finite()));
+```
+
+---
+
+## Interactive 3D Sandbox (`wgpu` + `egui`)
+
+Run the 7-scene interactive debugger natively (supports mouse orbit/pan/zoom, keyboard `1`–`7` / `Space` / `R`, and `.glb`/`.gltf` drag-and-drop):
+
+```bash
+cargo run --release -p afterpose-sandbox
+```
+
+Render all 7 scenes offscreen via native GPU (2× Retina PNGs):
+
+```bash
+cargo run --release -p afterpose-sandbox -- \
+  --screenshot ./screenshots --scene all --width 1440 --height 900 --frames 90
+```
+
+Verify WebAssembly (`wasm32-unknown-unknown`) build:
+
+```bash
+cargo check -p afterpose-sandbox --target wasm32-unknown-unknown
+```
+
+---
+
+## Benchmarks & Stress Testing
+
+Criterion microbenchmarks and a 10,000-frame adversarial stability stress test live in [`crates/afterpose-tests`](crates/afterpose-tests):
+
+```bash
+# Run 64-bone solver & 100-character crowd benchmarks (deterministic / libm backend)
+cargo bench -p afterpose-tests --bench solvers_bench
+
+# Run 10k -> 200k frame x 27D Motion Matching AABB vs brute-force scaling benchmarks
+cargo bench -p afterpose-tests --bench motion_matching_bench
+
+# Compare against the host `std` math backend
+cargo bench -p afterpose-tests --no-default-features --bench solvers_bench
+
+# Run the 10,000-frame adversarial stability torture test (teleports, extreme dt, mirror scale, cliff drops)
+cargo nextest run -p afterpose-tests --test stress_stability --release
+```
+
+Reference single-threaded medians measured on Apple Silicon (`arm64`, `--release`, Criterion `0.8`):
+
+| Benchmark | `std` | `deterministic` (`libm`) | Notes |
+|---|---:|---:|---|
+| `fk/refresh_all_64` | 342 ns | 343 ns | Full 64-bone humanoid FK |
+| `fk/refresh_subtree_arm_6` | 29.1 ns | 29.1 ns | **11.8x faster** via Nested Set dirty-bitmap partial FK |
+| `inertialize/spring_64` | 1.92 µs | 1.90 µs | 64-bone C¹ SO(3) spring inertializer |
+| `inertialize/dead_blend_64` | 4.91 µs | 4.85 µs | 64-bone DeadBlend inertializer (multi-turn unwrap) |
+| `ik/two_bone` | 574 ns | 567 ns | Analytical Two-Bone with C¹ soften + trial FK guard |
+| `ik/look_at` | 213 ns | 219 ns | Damped yaw/pitch + rear-meridian hysteresis anti-flip |
+| `ik/node_constraints_4` | 89.8 ns | 101 ns | 4 topologically sorted Roll/Rotation constraints |
+| `ik/ccd_6_seg_limited` | 11.24 µs | 11.43 µs | 6-segment constrained chain (10 iters max) |
+| `ik/fabrik_6_seg_limited` | 23.83 µs | 24.75 µs | 6-segment constrained FABRIK (10 iters max) |
+| `ik/tree_fabrik_dual_arms` | 78.10 µs | 81.09 µs | Dual-arm Tree FABRIK with shared base + limits |
+| `foot_ik/analytic_slope` | 1.75 µs | 1.74 µs | Bipedal Foot-Planting + FootLock on 20° slope |
+| `foot_ik/rapier3d_slope` | 2.90 µs | 2.88 µs | Same with live `rapier3d` BVH + carrier tracking |
+| `spring_bone/hair_16_nodes_4_colliders` | 14.27 µs | 14.17 µs | 4 hair strands, 4 colliders, procedural wind |
+| `spring_bone/hair_cape_32_nodes_8_colliders_xpbd` | 29.91 µs | 29.68 µs | 32 nodes, 8 colliders, lateral XPBD cloth constraints |
+| `pipeline/single_char_full_7_stage_64_bones` | 23.09 µs | 22.56 µs | Animated walk and gaze, transitions every 30 frames, 64 skinning matrices |
+| `pipeline/crowd_100_chars_full_7_stage_64_bones` | 2.31 ms | 2.29 ms | 100 characters with staggered transitions on one core (~13.8% of a 60 fps frame) |
+| `motion_matching_27d/aabb_exact/10000` | 6.11 µs | 5.87 µs | vs 80.4 µs early-exit brute-force (**13.7x** speedup) |
+| `motion_matching_27d/aabb_exact/100000` | 16.94 µs | 17.00 µs | vs 674 µs early-exit brute-force (**39.6x** speedup) |
+| `motion_matching_27d/aabb_exact/200000` | 31.60 µs | 31.27 µs | vs 1.38 ms early-exit brute-force (**44.1x** speedup) |
+| `trajectory_advance_and_predict_4_horizons` | 359 ns | 375 ns | Critically damped spring predictor (4 horizons) |
+
+---
+
+## Verification & Quality Gates
+
+```bash
+# 1. Mechanical determinism & hygiene gate (core crates)
+python3 scripts/check_determinism_hygiene.py
+
+# 2. Formatting, strict Clippy, and Rustdoc warnings
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
+
+# 3. Full unit, doc, rollback, and zero-allocation test suite
+cargo nextest run --workspace --all-features
+cargo test --doc --workspace --all-features
+
+# 4. Isolated #![no_std] + deterministic + WASM (scalar & simd128) checks
+cargo check -p afterpose --no-default-features --features deterministic
+cargo check -p afterpose-motion-matching --no-default-features --features deterministic
+cargo check -p afterpose --target wasm32-unknown-unknown --no-default-features --features deterministic,serde
+cargo check -p afterpose-motion-matching --target wasm32-unknown-unknown --no-default-features --features deterministic,serde
+RUSTFLAGS="-C target-feature=+simd128" cargo check -p afterpose --target wasm32-unknown-unknown --no-default-features --features deterministic
+RUSTFLAGS="-C target-feature=+simd128" cargo check -p afterpose-motion-matching --target wasm32-unknown-unknown --no-default-features --features deterministic
+```
+
+---
+
+## Architecture & Acknowledgments
+
+Design notes, mathematical derivations, singularity guards, and cross-ISA determinism proofs are documented in [`ARCHITECTURE_RESEARCH.md`](ARCHITECTURE_RESEARCH.md).
+
+`afterpose` is a clean-room pure Rust design inspired by mathematical formulations and public specifications from the open-source animation community, including:
+- **ozz-animation** (MIT) — analytical two-bone softening & aim IK math
+- **Daniel Holden's Motion Matching / Inertialization** (MIT) — exact critically damped springs, inertialization, and AABB pose search
+- **VRM 1.0 Specifications** (`VRMC_springBone-1.0`, `VRMC_node_constraint-1.0`, MIT) and **KawaiiPhysics** (MIT) — center-space inertia, analytical colliders, and bone-length constraints
+- **Godot 4 Skeleton Modifiers** (MIT) — modifier stack ergonomics, multi-axis DCC bone conventions, and constrained chain IK
+
+---
+
+## License
+
+Dual-licensed under either of:
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or <https://www.apache.org/licenses/LICENSE-2.0>)
+- MIT license ([LICENSE-MIT](LICENSE-MIT) or <https://opensource.org/licenses/MIT>)
+
+at your option.

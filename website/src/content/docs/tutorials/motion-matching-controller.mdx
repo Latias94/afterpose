@@ -1,0 +1,70 @@
+---
+title: Motion Matching controller
+description: Fit shared normalization, predict a trajectory and select a tagged locomotion frame.
+---
+import SandboxLink from '../../../components/SandboxLink.astro';
+
+Use one two-dimensional channel to test the controller before adding foot positions and velocities. Each row below holds the predicted ground displacement in **right, forward** order at half a second.
+
+## From raw features to a match
+
+Add `afterpose-motion-matching`, `afterpose` and `glam`. The two tiny clips represent different gait databases. Fit normalization over both matrices so their costs are comparable.
+
+```rust
+use afterpose::CoordSystem;
+use afterpose_motion_matching::*;
+use glam::{Quat, Vec3};
+
+fn main() -> Result<(), MotionError> {
+    let schema = FeatureSchema::new([FeatureChannel {
+        name_id: 1, weight: 1.0,
+        kind: FeatureChannelKind::TrajectoryPosition { horizon_sec: 0.5 },
+    }])?;
+    let walk = [0.0, 0.0, 0.0, 0.5, 0.1, 0.6];
+    let run = [0.0, 1.0, 0.0, 1.5, 0.1, 1.6];
+    let set = NormalizationSet::compute_many(&schema, [&walk[..], &run[..]])?;
+    let build = |rows: &[f32]| -> Result<MotionDatabase, MotionError> {
+        let mut builder = MotionDatabaseBuilder::with_normalization(set.clone());
+        let meta = MotionFrameMeta { clip_index: 0, tags: 1, block_transition: false };
+        builder.add_clip(30.0, true, rows, &[meta; 3])?;
+        builder.build()
+    };
+    let db = build(&walk)?;
+    let _run_db = build(&run)?;
+    let config = MatcherConfig {
+        continuing_pose_cost_bias: -0.05, search_interval_sec: 0.1,
+        ..Default::default()
+    };
+    let mut state = MatcherState::new(&config);
+    let mut scratch = SearchScratch::new(db.schema());
+    let prediction = TrajectoryPredictorConfig {
+        coord: CoordSystem::RH_Y_UP, position_halflife: 0.15,
+        rotation_halflife: 0.1, horizons_sec: Box::new([0.5]),
+    };
+    let mut root = TrajectoryPredictorState::default();
+    let mut future = [TrajectoryPoint::default(); 1];
+    let dt = 1.0 / 60.0;
+    for _ in 0..60 {
+        root.advance(&prediction, Vec3::NEG_Z, Quat::IDENTITY, dt);
+        root.predict_into(&prediction, Vec3::NEG_Z, Quat::IDENTITY, &mut future);
+        let (position, _) = future[0].root_local(&root, prediction.coord);
+        let mut query = SearchQuery::new(&position);
+        query.required_tags = 1;
+        query.forbidden_tags = 2;
+        if let Some(hit) = step_matcher(&db, &config, &mut state, &query, dt, &mut scratch) {
+            assert!(hit.frame < 3);
+            assert_eq!(hit.breakdown.channel_costs.len(), 1);
+        }
+    }
+    assert!(state.current_frame().is_some());
+    Ok(())
+}
+```
+
+## Connect playback
+
+Keep one matcher state per independent playback stream. `advance` integrates the current root, while `predict_into` samples each future horizon from that state. Match the output length to `horizons_sec`. Use the same units, axes and channel order at import and at runtime. The database normalizes the raw query internally during search.
+
+`step_matcher` returns `None` between scheduled searches. Read `state.current_frame()` on those ticks. Resolve the frame to a sample in your animation system. On `hit.transitioned`, pass the destination locals to the inertializer. A negative continuing bias favors staying in the current motion when two poses are close. Set a forbidden bit present on every row to test the no-candidate path. Use `try_step_matcher` when you need validation errors separately from an empty result.
+
+<SandboxLink scene="motion-matching">Watch a trajectory query</SandboxLink>

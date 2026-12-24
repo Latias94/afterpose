@@ -1,0 +1,208 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  RUST_BACKTRACE: '1'
+
+jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      rust: ${{ steps.paths.outputs.rust }}
+      website: ${{ steps.paths.outputs.website }}
+      wasm: ${{ steps.paths.outputs.wasm }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Classify changes against the checked-out merge or push
+        id: paths
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          rust=false
+          website=false
+          wasm=false
+          if [[ -n "$BASE" ]] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            git diff --no-renames --name-only -z "$BASE" HEAD > "$RUNNER_TEMP/paths"
+            while IFS= read -r -d '' file; do
+              case "$file" in
+                website/*) website=true ;;
+                .github/workflows/pages.yml|.github/actions/setup-wasm-tools/*) website=true; wasm=true ;;
+                .github/workflows/ci.yml|crates/afterpose-sandbox/*) website=true; rust=true; wasm=true ;;
+                scripts/build_wasm_sandbox.py) website=true; wasm=true ;;
+                *.md|docs/*|LICENSE-*|.github/dependabot.yml) ;;
+                crates/afterpose-tests/*|crates/afterpose-rapier3d/*) rust=true ;;
+                *) rust=true; wasm=true ;;
+              esac
+            done < "$RUNNER_TEMP/paths"
+          else
+            rust=true
+            wasm=true
+            website=true
+          fi
+          printf 'rust=%s\nwebsite=%s\nwasm=%s\n' "$rust" "$website" "$wasm" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/install-rust
+        with:
+          components: rustfmt
+          cache: 'false'
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - run: cargo fmt --all -- --check
+      - run: |
+          python3 -B scripts/check_determinism_hygiene.py
+          python3 -B scripts/check_determinism_hygiene.py --self-test
+          python3 -B scripts/check_release_version.py check
+          python3 -B scripts/check_release_version.py --self-test
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          tool: cargo-deny
+      - run: cargo deny check
+
+  lint-and-docs:
+    needs: preflight
+    if: needs.preflight.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/install-rust
+        with:
+          components: clippy
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - run: RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps --all-features
+      - run: RUSTDOCFLAGS="-D warnings" cargo doc --locked -p afterpose -p afterpose-motion-matching --no-default-features --features deterministic,serde --no-deps
+      - run: cargo test --locked --doc --workspace --all-features
+      - run: cargo package --locked --registry crates-io -p afterpose -p afterpose-motion-matching -p afterpose-rapier3d
+
+  msrv:
+    needs: preflight
+    if: needs.preflight.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/install-rust
+        with:
+          toolchain: '1.85.0'
+          cache: 'false'
+      - run: |
+          cargo check --locked -p afterpose --lib --no-default-features --features deterministic,serde,bytemuck,mint
+          cargo check --locked -p afterpose --lib --features std,serde,bytemuck,mint
+          cargo check --locked -p afterpose-motion-matching --lib --no-default-features --features deterministic,serde
+          cargo check --locked -p afterpose-motion-matching --lib --features std,serde
+      - uses: ./.github/actions/install-rust
+        with:
+          toolchain: '1.89.0'
+          cache: 'false'
+      - run: cargo check --locked -p afterpose-rapier3d --lib
+      - run: cargo check --locked -p afterpose-tests --all-targets
+      - uses: ./.github/actions/install-rust
+        with:
+          toolchain: '1.95.0'
+          cache: 'false'
+      - run: cargo check --locked -p afterpose-sandbox --all-targets
+
+  no-std-and-wasm:
+    needs: preflight
+    if: needs.preflight.outputs.wasm == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/install-rust
+        with:
+          targets: wasm32-unknown-unknown
+          cache-key: wasm
+      - run: |
+          cargo check --locked -p afterpose --no-default-features --features deterministic
+          cargo check --locked -p afterpose-motion-matching --no-default-features --features deterministic
+          cargo check --locked -p afterpose --target wasm32-unknown-unknown --no-default-features --features deterministic,serde,bytemuck,mint
+          cargo check --locked -p afterpose-motion-matching --target wasm32-unknown-unknown --no-default-features --features deterministic,serde
+          RUSTFLAGS="-C target-feature=+simd128" cargo check --locked -p afterpose --target wasm32-unknown-unknown --no-default-features --features deterministic
+          RUSTFLAGS="-C target-feature=+simd128" cargo check --locked -p afterpose-motion-matching --target wasm32-unknown-unknown --no-default-features --features deterministic
+          cargo check --locked -p afterpose-sandbox --lib --target wasm32-unknown-unknown
+
+  test:
+    needs: preflight
+    if: needs.preflight.outputs.rust == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/install-rust
+        with:
+          components: clippy
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        with:
+          tool: nextest
+      - if: runner.os != 'Linux'
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - name: Test the workspace including the deterministic golden hash 0x8403F747CD63461F
+        run: cargo nextest run --locked --profile ci --workspace --all-features
+      - run: cargo nextest run --locked --profile ci -p afterpose-tests --no-default-features
+
+  website:
+    needs: preflight
+    if: needs.preflight.outputs.website == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/install-rust
+        with:
+          targets: wasm32-unknown-unknown
+          cache-key: wasm
+      - uses: ./.github/actions/setup-wasm-tools
+        with:
+          binaryen: 'true'
+      - run: python3 -B scripts/build_wasm_sandbox.py --profile dist --out website/public/sandbox/pkg
+      - run: npm ci --prefix website --ignore-scripts && npm run build --prefix website
+      - run: |
+          test -s website/dist/index.html
+          test -s website/dist/sandbox/index.html
+          test -s website/dist/sandbox/pkg/afterpose_sandbox_bg.wasm

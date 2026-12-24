@@ -1,0 +1,66 @@
+---
+title: Seven-stage pipeline
+description: Place each pose modifier at its correct read and write boundary.
+---
+import Mermaid from '../../../components/Mermaid.astro';
+
+`PosePipeline` borrows a skeleton and pose for one frame. The host chooses which stages to run. A `stage` closure can return a value, so one pair of probes can feed both torso coupling and leg IK.
+
+<Mermaid label="Stage 0 gathers inputs. Only displayed frames advance secondary physics." source={`flowchart TD
+  A[0 · Gather root and locals] --> B[1 · Inertialize and refresh FK]
+  B --> C[2 · Probe both feet]
+  C --> D[3 · Pelvis drop, pre-pull and slope bend]
+  D --> E[4 · Legs, clavicle reach and limb IK]
+  E --> F[5 · Aim, look-at and node constraints]
+  F --> G[6 · Angular velocity limit]
+  G -->|Display| H[7 · Spring Bone]
+  G -->|Replay| I[Finish Tier 1]
+  H --> J[Finish and write skin matrices]`} />
+
+## Split the foot pass
+
+In the [quickstart loop](../../getting-started/quickstart/), replace the code from `PosePipeline::new` through the palette write with this block. Remove the original `foot_ik` import, then prepare `constraints`, `limits`, `angular`, `springs` and `particles` once before the loop as shown below. Start with `display_frame = true`.
+
+```rust
+use afterpose::{angular_limit::*, constraint::*, foot_ik::*, ik::*, spring_bone::*};
+let constraints = NodeConstraintPlan::build(&rig, &[]).unwrap();
+let limits = AngularVelocityConfig { max_angular_velocity: 12.0, ..Default::default() };
+let mut angular = AngularVelocityState::new(&rig);
+let springs = SpringRigBuilder::new(&rig).build().unwrap();
+let mut particles = SpringRigState::new(&springs);
+let display_frame = true;
+```
+
+```rust
+let mut frame = PosePipeline::new(&rig, &mut pose, 1.0 / 60.0);
+frame.gather(Affine3A::IDENTITY, &locals).unwrap();
+frame.stage(|_, p, dt| history.update(&config, p, None, dt));
+frame.refresh_models();
+let plan = frame.stage(|s, p, dt| probe_foot_planting(s, p, &feet,
+    &mut locks, &floor, [Some(true); 2], dt, &mut NoopDebugSink));
+frame.stage(|s, p, _| {
+    apply_foot_planting_pelvis(s, p, &feet, &plan);
+    let limbs = [0, 1].map(|i| LimbEffector {
+        root: feet.legs[i].hip, target: plan.legs[i].ankle_target_ws,
+        weight: plan.legs[i].weight, soft_reach: 0.95,
+    });
+    apply_pelvis_pre_pull_and_slope_bend(s, p, &FullBodyPrePullParams {
+        pelvis: feet.pelvis, effectors: &limbs, max_drop: 0.05,
+        max_horizontal_shift: 0.02, spine_bend: None,
+    });
+});
+frame.stage(|s, p, _| solve_foot_planting_legs(s, p, &feet, &plan, &mut NoopDebugSink));
+frame.stage(|s, p, _| apply_node_constraints(s, p, &constraints));
+frame.stage(|s, p, dt| step_angular_velocity_limit(s, p, &limits, &mut angular, dt));
+if display_frame {
+    frame.stage(|s, p, dt| step_spring_bones(s, p, &springs, &mut particles,
+        &ExternalForceInput::default(), dt, &mut NoopDebugSink));
+}
+frame.finish().write_skin_matrices(&rig, &inverse_bind, &mut palette).unwrap();
+```
+
+## Extend the biped
+
+The empty constraint plan and spring rig are deliberate pass-throughs for this eight-bone rig. On a humanoid, use `plan.avg_ground_normal_ws` for `SpineBend`. Apply clavicle reach before solving the arms with Two-Bone, FABRIK or CCD. Aim the head before applying the constraint plan so dependent nodes see the new rotation.
+
+Exclude simulated hair and cloth bones from the Stage 6 selection with `AngularVelocityConfig::exclude` and `bones`. Snapshot Tier 1 before Stage 7. During replay skip spring steps until the corrected pose is ready for [display compensation](../rollback-netcode/).

@@ -1,0 +1,690 @@
+//! Strict zero-heap-allocation verification on every hot-path solver in `afterpose`,
+//! `afterpose-motion-matching`, and `afterpose-rapier3d` using a thread-local counting allocator.
+
+use core::alloc::{GlobalAlloc, Layout};
+use core::cell::Cell;
+use std::alloc::System;
+
+use afterpose::angular_limit::{
+    AngularVelocityConfig, AngularVelocityState, step_angular_velocity_limit,
+};
+use afterpose::constraint::{
+    ConstraintKind, NodeConstraint, NodeConstraintPlan, apply_node_constraints,
+};
+use afterpose::foot_ik::{FootPlantingConfig, FootPlantingState, LegConfig, step_foot_planting};
+use afterpose::ik::{
+    ChainIkConfig, ChainIkInitMode, ChainIkJointConfig, ClavicleReach, FullBodyPrePullParams,
+    LimbEffector, LookAtConfig, LookAtState, SpineBend, TwoBoneIkParams, UpperBodyCouplingParams,
+    apply_aim_ik_chain, apply_ccd, apply_clavicle_reach_and_chest_yaw, apply_fabrik,
+    apply_fabrik_tree, apply_look_at, apply_pelvis_pre_pull_and_slope_bend, apply_two_bone_ik,
+    solve_aim_ik_raw,
+};
+use afterpose::inertialize::{InertializerConfig, InertializerState, TransitionMode};
+use afterpose::math::{quat_from_axis_angle, vec3_length};
+use afterpose::pipeline::PosePipeline;
+use afterpose::spring_bone::{
+    ColliderShape, ExternalForceInput, ProceduralWindConfig, SpringColliderConfig,
+    SpringRigBuilder, SpringRigState, step_spring_bones,
+};
+use afterpose::{
+    BoneAxis, CoordSystem, JointLimit, NoopDebugSink, Pose, Radians, RaycastFn, RaycastHit,
+    RecordedSpatialQuery, SolverScratch, SpatialQuery, SphereCastResult,
+};
+use afterpose_motion_matching::{
+    FeatureChannel, FeatureChannelKind, FeatureSchema, MatcherConfig, MatcherState,
+    MotionDatabaseBuilder, SearchQuery, SearchScratch, TrajectoryPoint, TrajectoryPredictorConfig,
+    TrajectoryPredictorState, search_aabb, step_matcher,
+};
+use afterpose_rapier3d::{RapierSpatialQuery, body_handle_from_carrier_id, carrier_id_for_body};
+use afterpose_tests::fixtures::Humanoid64;
+use glam::{Affine3A, Mat4, Quat, Vec3};
+use rapier3d::math::Vector as RapierVector;
+use rapier3d::prelude::{ColliderBuilder, PhysicsWorld, RigidBodyBuilder, SharedShape};
+
+struct CountingAlloc;
+
+thread_local! {
+    static COUNTING: Cell<bool> = const { Cell::new(false) };
+    static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
+}
+
+#[allow(unsafe_code)]
+unsafe impl GlobalAlloc for CountingAlloc {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        COUNTING.with(|active| {
+            if active.get() {
+                ALLOC_COUNT.with(|c| c.set(c.get() + 1));
+            }
+        });
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        COUNTING.with(|active| {
+            if active.get() {
+                ALLOC_COUNT.with(|c| c.set(c.get() + 1));
+            }
+        });
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static ALLOC: CountingAlloc = CountingAlloc;
+
+fn assert_zero_allocs<R>(label: &str, f: impl FnOnce() -> R) -> R {
+    ALLOC_COUNT.with(|c| c.set(0));
+    COUNTING.with(|active| active.set(true));
+    let result = f();
+    COUNTING.with(|active| active.set(false));
+    let count = ALLOC_COUNT.with(Cell::get);
+    assert_eq!(
+        count, 0,
+        "{label} performed {count} heap allocations on hot path"
+    );
+    result
+}
+
+#[test]
+fn all_core_solvers_perform_zero_heap_allocations_on_hot_path() {
+    let rig = Humanoid64::build();
+    let skel = &rig.skeleton;
+    let tree = rig.arm_tree();
+    let (joints, aim) = rig.aim(Vec3::new(0.4, 1.7, -2.0));
+    let mut pose = Pose::from_rest(skel);
+    let inv_bind = vec![Affine3A::IDENTITY; skel.len()];
+    let mut skin = vec![Mat4::IDENTITY; skel.len()];
+    let mut scratch = SolverScratch::with_capacity(skel.len());
+
+    // Prepare all configs & states OUTSIDE the hot loop.
+    let inert_spring_cfg = InertializerConfig {
+        mode: TransitionMode::Spring,
+        ..Default::default()
+    };
+    let mut inert_spring = InertializerState::new(skel, TransitionMode::Spring);
+    let inert_dead_cfg = InertializerConfig {
+        mode: TransitionMode::DeadBlend,
+        ..Default::default()
+    };
+    let mut inert_dead = InertializerState::new(skel, TransitionMode::DeadBlend);
+    let mut alt_locals = skel.rest_locals().to_vec();
+    alt_locals[rig.l_hip.index()].rotation = quat_from_axis_angle(Vec3::X, 0.4);
+
+    let foot_cfg = FootPlantingConfig {
+        pelvis: rig.pelvis,
+        legs: [
+            LegConfig {
+                hip: rig.l_hip,
+                knee: rig.l_knee,
+                ankle: rig.l_ankle,
+                toe: Some(rig.l_toe),
+                ..Default::default()
+            },
+            LegConfig {
+                hip: rig.r_hip,
+                knee: rig.r_knee,
+                ankle: rig.r_ankle,
+                toe: Some(rig.r_toe),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let mut foot_state = FootPlantingState::default();
+    let mut rapier_foot_state = FootPlantingState::default();
+    let floor_cb = RaycastFn(|o: Vec3, d: Vec3, max: f32| {
+        let t = -o.y / d.y;
+        (0.0..=max).contains(&t).then_some(RaycastHit {
+            distance: t,
+            point: o + d * t,
+            normal: Vec3::Y,
+            carrier_id: None,
+        })
+    });
+
+    // Real Rapier 3D world for zero-alloc RapierSpatialQuery verification.
+    let mut rapier_world = PhysicsWorld::new();
+    rapier_world.insert(
+        RigidBodyBuilder::fixed(),
+        ColliderBuilder::cuboid(5.0, 0.1, 5.0).translation(RapierVector::new(0.0, -0.1, 0.0)),
+    );
+    rapier_world.step();
+    let rapier_query = RapierSpatialQuery::new(rapier_world.query_pipeline());
+
+    let chain_cfg = ChainIkConfig {
+        joints: Box::new([
+            ChainIkJointConfig {
+                bone: rig.l_hip,
+                limit: JointLimit::Cone {
+                    max_angle: Radians::from_degrees(80.0),
+                    local_frame: Quat::IDENTITY,
+                },
+                weight: 1.0,
+            },
+            ChainIkJointConfig {
+                bone: rig.l_knee,
+                limit: JointLimit::Hinge {
+                    min_angle: Radians::from_degrees(0.0),
+                    max_angle: Radians::from_degrees(120.0),
+                    local_frame: Quat::IDENTITY,
+                },
+                weight: 1.0,
+            },
+            ChainIkJointConfig {
+                bone: rig.l_ankle,
+                limit: JointLimit::None,
+                weight: 1.0,
+            },
+        ]),
+        extend_end_bone: None,
+        max_iterations: 6,
+        tolerance: 1e-3,
+        max_angular_delta: None,
+        init_mode: ChainIkInitMode::Deterministic,
+    };
+
+    let look_cfg = LookAtConfig {
+        bone: rig.head,
+        forward_axis: BoneAxis::NegZ,
+        primary_axis: BoneAxis::PosY,
+        origin_offset: Vec3::ZERO,
+        primary_pos: Radians::from_degrees(60.0),
+        primary_neg: Radians::from_degrees(60.0),
+        secondary_pos: Radians::from_degrees(30.0),
+        secondary_neg: Radians::from_degrees(30.0),
+        damp_threshold: 0.7,
+        transition_duration: 0.2,
+        weight: 1.0,
+    };
+    let mut look_state = LookAtState::default();
+
+    let constraints = NodeConstraintPlan::build(
+        skel,
+        &[NodeConstraint {
+            source: rig.l_hand,
+            destination: rig.l_forearm_twist,
+            kind: ConstraintKind::Roll { axis: Vec3::NEG_X },
+            weight: 0.5,
+        }],
+    )
+    .unwrap();
+
+    let mut sb = SpringRigBuilder::new(skel);
+    let col = sb.add_collider(SpringColliderConfig {
+        bone: rig.head,
+        shape: ColliderShape::Capsule {
+            head: Vec3::new(0.0, -0.05, 0.0),
+            tail: Vec3::new(0.0, 0.12, 0.0),
+            radius: 0.10,
+            inside: false,
+        },
+    });
+    for mut group in rig.hair_groups() {
+        group.collider_indices = Some(Box::new([col]));
+        sb.add_chain(group);
+    }
+    let spring_cfg = sb.build().unwrap();
+    let mut spring_state = SpringRigState::new(&spring_cfg);
+    let wind = ProceduralWindConfig {
+        base_direction: Vec3::X,
+        constant_force: 0.5,
+        sway_force: 0.3,
+        sway_period: 2.0,
+        ripple_force: 0.2,
+        ripple_period: 0.6,
+        tip_phase_delay: 0.15,
+        strength_cycle_min: 0.5,
+        strength_cycle_max: 1.2,
+        strength_cycle_period: 4.0,
+        random_force: 0.15,
+        random_period: 0.5,
+        direction_cone_half_angle: Radians::from_degrees(15.0),
+        seed: 42,
+    };
+    let forces = ExternalForceInput {
+        procedural_wind: Some(&wind),
+        ..Default::default()
+    };
+
+    let ang_cfg = AngularVelocityConfig {
+        max_angular_velocity: 12.0,
+        ..Default::default()
+    };
+    let mut ang_state = AngularVelocityState::new(skel);
+
+    // Motion matching database + scratch prepared outside hot loop.
+    let schema = FeatureSchema::new([FeatureChannel {
+        name_id: 1,
+        kind: FeatureChannelKind::TrajectoryPosition { horizon_sec: 0.25 },
+        weight: 1.0,
+    }])
+    .unwrap();
+    let mut db_builder = MotionDatabaseBuilder::new(schema);
+    let clip_feats: Vec<f32> = (0..128)
+        .flat_map(|i| [(i as f32) * 0.01, (i as f32) * 0.02])
+        .collect();
+    db_builder.add_clip(60.0, true, &clip_feats, &[]).unwrap();
+    let db = db_builder.build().unwrap();
+    let mut mm_scratch = SearchScratch::new(db.schema());
+    let mm_cfg = MatcherConfig {
+        search_interval_sec: 0.05,
+        reselect_cooldown_frames: 8,
+        ..Default::default()
+    };
+    let mut mm_state = MatcherState::new(&mm_cfg);
+    let traj_cfg = TrajectoryPredictorConfig {
+        coord: CoordSystem::RH_Y_UP,
+        position_halflife: 0.2,
+        rotation_halflife: 0.2,
+        horizons_sec: Box::new([0.25]),
+    };
+    let mut traj_state = TrajectoryPredictorState::default();
+    let mut traj_out = [TrajectoryPoint::default(); 1];
+
+    let dt = 1.0 / 60.0;
+    let mut step = |tick| {
+        let mut frame = PosePipeline::new(skel, &mut pose, dt);
+        let root = Affine3A::from_translation(Vec3::X * (0.01 * tick as f32));
+        let locals = if tick < 3 {
+            skel.rest_locals()
+        } else {
+            &alt_locals
+        };
+        frame.gather(root, locals).unwrap();
+
+        // 1. Motion Matching & Trajectory Predictor
+        traj_state.advance(&traj_cfg, Vec3::NEG_Z, Quat::IDENTITY, dt);
+        traj_state.predict_into(&traj_cfg, Vec3::NEG_Z, Quat::IDENTITY, &mut traj_out);
+        let (p2, _) = traj_out[0].root_local(&traj_state, traj_cfg.coord);
+        let q = SearchQuery::new(&p2);
+        let _ = search_aabb(&db, &q, &mut mm_scratch);
+        let _ = step_matcher(&db, &mm_cfg, &mut mm_state, &q, dt, &mut mm_scratch);
+
+        // 2. Inertializer (Spring + DeadBlend, including trigger_transition!)
+        if tick == 3 {
+            inert_spring.trigger_transition(&inert_spring_cfg, &alt_locals, None, None);
+            inert_dead.trigger_transition(&inert_dead_cfg, &alt_locals, None, None);
+            assert!(inert_spring.is_active() && inert_dead.is_active());
+        }
+        frame.stage(|_, p, dt| inert_spring.update(&inert_spring_cfg, p, None, dt));
+        frame.stage(|_, p, dt| inert_dead.update(&inert_dead_cfg, p, None, dt));
+        frame.refresh_models();
+        frame.stage(|skel, pose, dt| {
+            // 3. Foot Planting (callback + RapierSpatialQuery!)
+            let _ = step_foot_planting(
+                skel,
+                pose,
+                &foot_cfg,
+                &mut foot_state,
+                &floor_cb,
+                [Some(true), Some(true)],
+                dt,
+                &mut NoopDebugSink,
+            );
+            let _ = step_foot_planting(
+                skel,
+                pose,
+                &foot_cfg,
+                &mut rapier_foot_state,
+                &rapier_query,
+                [Some(true), Some(true)],
+                dt,
+                &mut NoopDebugSink,
+            );
+
+            let hand = LimbEffector {
+                root: rig.l_upper_arm,
+                target: Vec3::new(-0.7, 1.7, -0.8),
+                soft_reach: 0.5,
+                weight: 1.0,
+            };
+            apply_pelvis_pre_pull_and_slope_bend(
+                skel,
+                pose,
+                &FullBodyPrePullParams {
+                    pelvis: rig.pelvis,
+                    effectors: &[hand],
+                    max_drop: 0.04,
+                    max_horizontal_shift: 0.02,
+                    spine_bend: Some(SpineBend {
+                        joints: &[rig.spine_0, rig.spine_1],
+                        ground_normal: Vec3::new(0.0, 0.96, 0.28),
+                        max_angle: Radians::from_degrees(15.0),
+                        weight: 1.0,
+                    }),
+                },
+            );
+            apply_clavicle_reach_and_chest_yaw(
+                skel,
+                pose,
+                &UpperBodyCouplingParams {
+                    upper_chest: rig.chest,
+                    arms: &[ClavicleReach {
+                        clavicle: rig.l_clavicle,
+                        hand,
+                        start_fraction: 0.65,
+                        max_angle: Radians::from_degrees(25.0),
+                    }],
+                    yaw_weight: 0.5,
+                    max_yaw: Radians::from_degrees(15.0),
+                },
+            );
+            let targets = [hand.target, Vec3::new(0.5, 1.4, -0.3)];
+            assert!(
+                apply_fabrik_tree(skel, pose, &tree, &targets, &mut scratch)
+                    .max_distance
+                    .is_finite()
+            );
+            assert!(solve_aim_ik_raw(pose.model_lazy(skel, rig.head), &aim).reached);
+            assert!(apply_aim_ik_chain(skel, pose, &joints, &aim));
+
+            // 4. Two-Bone, FABRIK, CCD, Look-At, NodeConstraints
+            let _ = apply_two_bone_ik(
+                skel,
+                pose,
+                &TwoBoneIkParams {
+                    start: rig.l_hip,
+                    mid: rig.l_knee,
+                    end: rig.l_ankle,
+                    target: Vec3::new(-0.13, 0.12, -0.05),
+                    pole_vector: Vec3::NEG_Z,
+                    mid_axis: Vec3::NEG_X,
+                    twist_angle: Radians::ZERO,
+                    soften: 0.97,
+                    use_exponential_soften: false,
+                    weight: 1.0,
+                },
+            );
+            let _ = apply_fabrik(
+                skel,
+                pose,
+                &chain_cfg,
+                Vec3::new(-0.13, 0.15, -0.1),
+                &mut scratch,
+            );
+            let _ = apply_ccd(
+                skel,
+                pose,
+                &chain_cfg,
+                Vec3::new(-0.13, 0.15, -0.1),
+                &mut scratch,
+            );
+            let _ = apply_look_at(
+                skel,
+                pose,
+                &look_cfg,
+                &mut look_state,
+                Vec3::new(0.4, 1.7, -2.0),
+                dt,
+            );
+            apply_node_constraints(skel, pose, &constraints);
+
+            step_angular_velocity_limit(skel, pose, &ang_cfg, &mut ang_state, dt);
+            step_spring_bones(
+                skel,
+                pose,
+                &spring_cfg,
+                &mut spring_state,
+                &forces,
+                dt,
+                &mut NoopDebugSink,
+            );
+        });
+        frame
+            .finish()
+            .write_skin_matrices(skel, &inv_bind, &mut skin)
+            .unwrap();
+    };
+    // Seed histories with a complete frame before counting ten more, including a cut.
+    step(0);
+    assert_zero_allocs("hot_path_10_ticks", || {
+        for tick in 1..=10 {
+            step(tick);
+        }
+    });
+
+    let mut restored_pose = Pose::from_rest(skel);
+    let mut restored_inert = InertializerState::new(skel, TransitionMode::Spring);
+    let mut restored_ang = AngularVelocityState::new(skel);
+    let mut restored_spring = SpringRigState::new(&spring_cfg);
+    let mut restored_mm = MatcherState::new(&mm_cfg);
+    let mut restored_traj = TrajectoryPredictorState::default();
+    assert_zero_allocs("rollback", || {
+        restored_pose.copy_from(&pose);
+        assert_eq!(restored_pose.locals(), pose.locals());
+        restored_pose
+            .reset_to_rest(skel, Affine3A::IDENTITY)
+            .unwrap();
+        restored_pose.clone_from(&pose);
+        restored_inert.copy_from(&inert_spring);
+        assert_eq!(restored_inert, inert_spring);
+        restored_inert.copy_from(&inert_dead);
+        restored_ang.copy_from(&ang_state);
+        restored_spring.copy_from(&spring_state);
+        assert_eq!(restored_spring, spring_state);
+        restored_pose.set_root(Affine3A::IDENTITY);
+        restored_spring.compensate_rollback_shift(skel, &spring_cfg, &pose, &restored_pose, 0.8);
+        assert_ne!(restored_spring.nodes, spring_state.nodes);
+        assert!(restored_spring.try_copy_from(&spring_state));
+        restored_mm.copy_from(&mm_state);
+        assert_eq!(restored_mm, mm_state);
+        restored_mm.reset();
+        restored_traj.copy_from(&traj_state);
+        assert_eq!(restored_traj, traj_state);
+        restored_traj.reset();
+    });
+    assert_eq!(restored_pose.locals(), pose.locals());
+    assert_eq!(restored_inert, inert_dead);
+    assert_eq!(restored_ang, ang_state);
+    assert_eq!(restored_spring, spring_state);
+    assert_eq!(restored_mm, MatcherState::new(&mm_cfg));
+    assert_eq!(restored_traj, TrajectoryPredictorState::default());
+}
+
+#[test]
+fn moving_carrier_and_recorded_queries_allocate_nothing() {
+    let mut world = PhysicsWorld::new();
+    let (body, _) = world.insert(
+        RigidBodyBuilder::kinematic_position_based(),
+        ColliderBuilder::cuboid(2.0, 0.1, 2.0).translation(-RapierVector::Y * 0.1),
+    );
+    world.step();
+    let id = RapierSpatialQuery::new(world.query_pipeline())
+        .cast_ray(Vec3::Y, Vec3::NEG_Y, 2.0)
+        .unwrap()
+        .carrier_id
+        .unwrap();
+    for height in [0.1, 0.2] {
+        world.bodies[body].set_next_kinematic_translation(RapierVector::Y * height);
+        world.step();
+        let query = RapierSpatialQuery::new(world.query_pipeline());
+        let (ray, sphere, carrier) = assert_zero_allocs("moving platform", || {
+            assert_eq!(body_handle_from_carrier_id(id), body);
+            assert_eq!(carrier_id_for_body(body), id);
+            (
+                query.cast_ray(Vec3::Y, Vec3::NEG_Y, 2.0),
+                query.cast_sphere(Vec3::Y, 0.1, Vec3::NEG_Y, 2.0),
+                query.carrier_transform(id).unwrap(),
+            )
+        });
+        assert_eq!(carrier.translation.y, height);
+        assert_eq!(ray.unwrap().carrier_id, Some(id));
+        let SphereCastResult::Hit(hit) = sphere else {
+            panic!("expected sphere hit")
+        };
+        assert_eq!(hit.carrier_id, Some(id));
+        assert!((hit.distance - (0.9 - height)).abs() < 1e-3);
+        let recorded = RecordedSpatialQuery::new(vec![ray], vec![sphere], vec![(id, carrier)]);
+        assert_zero_allocs("recorded replay", || {
+            let cursor = recorded.cursor();
+            assert_eq!(cursor.cast_ray(Vec3::Y, Vec3::NEG_Y, 2.0), ray);
+            assert_eq!(cursor.cast_sphere(Vec3::Y, 0.1, Vec3::NEG_Y, 2.0), sphere);
+            assert_eq!(cursor.carrier_transform(id), Some(carrier));
+        });
+    }
+}
+
+#[test]
+fn penetrating_sphere_casts_allocate_nothing() {
+    for (label, shape) in [
+        (
+            "Cuboid",
+            ColliderBuilder::cuboid(2.0, 0.5, 2.0).translation(-RapierVector::Y * 0.5),
+        ),
+        (
+            "Ball",
+            ColliderBuilder::ball(1.0).translation(-RapierVector::Y),
+        ),
+        (
+            "Capsule",
+            ColliderBuilder::capsule_x(1.0, 0.5).translation(-RapierVector::Y * 0.5),
+        ),
+        (
+            "HalfSpace",
+            ColliderBuilder::new(SharedShape::halfspace(RapierVector::Y)),
+        ),
+    ] {
+        let mut world = PhysicsWorld::new();
+        world.insert_collider(shape, None);
+        world.step();
+        let query = RapierSpatialQuery::new(world.query_pipeline());
+        for y in [-0.07, 0.07] {
+            let result = assert_zero_allocs(label, || {
+                query.cast_sphere(Vec3::Y * y, 0.08, Vec3::NEG_Y, 1.0)
+            });
+            let SphereCastResult::Hit(hit) = result else {
+                panic!("missing overlap for {label}")
+            };
+            assert_eq!(hit.distance, 0.0);
+            assert!(vec3_length(hit.point) < 1e-6);
+            assert_eq!(hit.normal, Vec3::Y);
+        }
+    }
+}
+
+#[test]
+fn host_gather_skin_rebase_and_external_contacts_allocate_nothing() {
+    use afterpose::{
+        foot_ik::FootLockState, ik::apply_end_effector_rotation,
+        spring_bone::ExternalSpringCollider,
+    };
+    let rig = Humanoid64::build();
+    let sk = &rig.skeleton;
+    let mut pose = Pose::from_rest(sk);
+    let mut builder = SpringRigBuilder::new(sk);
+    for mut chain in rig.hair_groups() {
+        chain.collide_rods = true;
+        builder.add_chain(chain);
+    }
+    let cfg = builder.build().unwrap();
+    let mut state = SpringRigState::new(&cfg);
+    let mut feet = FootPlantingState {
+        foot_locks: [FootLockState {
+            initialized: true,
+            ..Default::default()
+        }; 2],
+        ..Default::default()
+    };
+    let mut predictor = TrajectoryPredictorState::default();
+    let mut matrices = vec![Mat4::ZERO; sk.len()];
+    let mut affines = vec![Affine3A::IDENTITY; sk.len()];
+    let binds = vec![Affine3A::IDENTITY; sk.len()];
+    let palette: Vec<_> = (0..sk.len())
+        .rev()
+        .map(|i| afterpose::BoneId(i as u16))
+        .collect();
+    let shapes = [
+        ColliderShape::Sphere {
+            offset: Vec3::ZERO,
+            radius: 0.1,
+            inside: false,
+        },
+        ColliderShape::Capsule {
+            head: Vec3::Y,
+            tail: Vec3::ZERO,
+            radius: 0.05,
+            inside: false,
+        },
+        ColliderShape::TaperedCapsule {
+            head: Vec3::Y,
+            tail: Vec3::ZERO,
+            radius0: 0.05,
+            radius1: 0.15,
+        },
+        ColliderShape::HalfSpacePlane {
+            offset: Vec3::ZERO,
+            normal: Vec3::Y,
+        },
+        ColliderShape::Obb {
+            offset: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            half_extents: Vec3::splat(0.05),
+        },
+    ];
+    let external = shapes.map(|shape| ExternalSpringCollider {
+        shape,
+        world_transform: sk.rest_models()[rig.head.index()],
+    });
+    let forces = ExternalForceInput {
+        external_colliders: &external,
+        ..Default::default()
+    };
+    let delta = Vec3::new(1., -2., 3.);
+    let dt = cfg.substep().fixed_dt;
+    assert_zero_allocs("host integration", || {
+        pose.reset_from_fn(Affine3A::IDENTITY, |bone| sk.rest_local(bone));
+        assert!(!pose.has_dirty_locals());
+        assert!(pose.models_if_synced().is_none());
+        pose.refresh_all_and_models(sk);
+        for n in [2, sk.len()] {
+            PosePipeline::new(sk, &mut pose, dt)
+                .gather_with(Affine3A::IDENTITY, |bone| sk.rest_local(bone));
+            assert!(apply_end_effector_rotation(
+                sk,
+                &mut pose,
+                rig.l_hand,
+                quat_from_axis_angle(Vec3::Y, 0.75),
+                0.5
+            ));
+            pose.write_skin_affines_mapped(
+                sk,
+                Affine3A::IDENTITY,
+                &palette[..n],
+                &binds[..n],
+                &mut affines[..n],
+            )
+            .unwrap();
+            pose.set_root(Affine3A::IDENTITY);
+            pose.write_skin_matrices_mapped(
+                sk,
+                Affine3A::IDENTITY,
+                &palette[..n],
+                &binds[..n],
+                &mut matrices[..n],
+            )
+            .unwrap();
+            step_spring_bones(
+                sk,
+                &mut pose,
+                &cfg,
+                &mut state,
+                &forces,
+                dt,
+                &mut NoopDebugSink,
+            );
+            assert!(state.initialized);
+            pose.shift_origin(delta);
+            feet.shift_origin(delta);
+            state.shift_origin(&cfg, delta);
+            predictor.shift_origin(delta);
+            state.shift_origin(&cfg, -delta);
+        }
+        assert_eq!(state.sim_ticks, 2);
+        assert_eq!(predictor.position, 2. * delta);
+        assert_eq!(feet.foot_locks[0].contact_pos, 2. * delta);
+    });
+}

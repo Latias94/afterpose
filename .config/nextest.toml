@@ -1,0 +1,8 @@
+[profile.default]
+slow-timeout = { period = "30s", terminate-after = 4 }
+
+[profile.ci]
+fail-fast = false
+status-level = "pass"
+final-status-level = "slow"
+slow-timeout = { period = "45s", terminate-after = 3 }

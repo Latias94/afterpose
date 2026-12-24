@@ -1,0 +1,78 @@
+---
+title: Live 3D sandbox
+description: Explore seven scenes in a browser, inspect a native glTF skeleton or capture Retina PNGs.
+---
+import SandboxLink from '../../../components/SandboxLink.astro';
+
+Click the canvas to focus it. Press **1–7** to switch scenes, **Space** to pause or resume and **R** to reframe the camera. Drag with the left mouse button to orbit, drag with the right to pan and scroll to zoom. On narrow screens, open **Controls** for the inspector.
+
+**Step** pauses and advances 1/60 second. **Reset** rebuilds the current demo. Try **Joint Axes**, **Debug Gizmos** and **Terrain/Colliders** while paused to separate the solver inputs from the shaded skeleton.
+
+## 1 · Inertialization
+
+Compare Spring and DeadBlend. Change **Half-life**, press **Trigger Cut** and compare the raw and filtered poses.
+
+<SandboxLink scene="inertialization">Launch scene 1</SandboxLink>
+
+## 2 · Two-Bone and twist
+
+Toggle soft reach, exponential softening, clavicle coupling and forearm roll. Amber marks the target and violet marks the pole.
+
+<SandboxLink scene="two-bone">Launch scene 2</SandboxLink>
+
+## 3 · FABRIK, CCD and Tree FABRIK
+
+Switch algorithms at a fixed iteration budget. Inspect the cone and hinge guides as the goal leaves the reachable region.
+
+<SandboxLink scene="fabrik-ccd">Launch scene 3</SandboxLink>
+
+## 4 · Foot planting
+
+Select the 25° slope, stairs or moving elevator. Toggle **Walk** and **Sphere probes** and watch each anchor as you change the unlock radius.
+
+<SandboxLink scene="foot-ik">Launch scene 4</SandboxLink>
+
+## 5 · Look-at
+
+Reduce the yaw and pitch limits, then adjust **Via rest** to see how gaze crosses the rear seam.
+
+<SandboxLink scene="look-at">Launch scene 5</SandboxLink>
+
+## 6 · Spring Bone
+
+Change the simulation space, increase wind strength and try **Flick Head** or **Teleport +5m**. Mirror the rig to inspect reflected contact geometry.
+
+<SandboxLink scene="spring-bone">Launch scene 6</SandboxLink>
+
+## 7 · Motion Matching
+
+Change walking speed. Compare the position, facing, hip speed and foot pose bars as the matcher chooses frames.
+
+<SandboxLink scene="motion-matching">Launch scene 7</SandboxLink>
+
+## Native preview and capture
+
+Run the native app and drop a `.glb` or `.gltf` onto its window. It reads the rest hierarchy, keeping skin joints and their ancestors, or all nodes in an unskinned file. Mesh rendering and clip playback are outside this preview. Drag-and-drop is native only.
+
+```bash
+cargo run --locked --release -p afterpose-sandbox
+cargo run --locked --release -p afterpose-sandbox -- \
+  --screenshot ./screenshots --scene all --width 1440 --height 900 --frames 90
+```
+
+Offscreen capture needs a native GPU adapter. Logical dimensions are doubled for Retina PNGs, so this writes 2880 × 1800 images after 90 steps at 60 Hz. Replace `all` with `inertialize`, `two-bone`, `fabrik-ccd`, `foot-ik`, `look-at`, `spring-bone` or `motion-matching`. The web link for scene 1 also accepts `inertialization`.
+
+## Build the browser bundle
+
+Use Python 3.9+, the WebAssembly Rust target and the `wasm-bindgen` CLI version matching `Cargo.lock`. Binaryen's `wasm-opt` is optional. Run the bundle step before the static site build so Astro copies it into the sandbox directory.
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+python3 scripts/build_wasm_sandbox.py
+npm ci --prefix website
+npm run build --prefix website
+npm run preview --prefix website
+```
+
+The script defaults to `--profile dist`. Use `--profile release` for a release build, `--target-dir` for an isolated Cargo cache, `--out` for a different bundle directory or `--skip-opt` to omit optimization. Serve the page over HTTPS or a local development server with WebGPU or WebGL2 enabled.

@@ -1,0 +1,15 @@
+---
+title: Tutorial guide
+description: Learn to integrate each part of a character update loop.
+---
+
+Start with the [quickstart biped](../getting-started/quickstart/). It gives you a working pose and two planted feet. Choose the next exercise by the behavior you want to observe.
+
+| Goal | Exercise | Checkpoint |
+| --- | --- | --- |
+| Schedule modifiers | [Seven-stage pipeline](./seven-stage-pipeline/) | Both probes see the same hips. |
+| Connect an ECS and renderer | [Host engine integration](./host-engine-integration/) | Two meshes share a pose and keep their own joint order. |
+| Rewind a prediction | [Rollback netcode](./rollback-netcode/) | Replayed matrices agree at the corrected tick. |
+| Ride a ship | [Moving platforms](./moving-platforms-foot-ik/) | A stance anchor follows a tilting deck. |
+| Animate a cape | [Spring Bone hair and cloth](./spring-bone-hair/) | Adjacent ends stay linked in wind. |
+| Select locomotion | [Motion Matching controller](./motion-matching-controller/) | The query selects an eligible frame. |

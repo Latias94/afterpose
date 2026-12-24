@@ -1,0 +1,55 @@
+---
+title: Benchmarks and stress tests
+description: Compare standard and deterministic math on a 64-bone character, a crowd and 27D motion search.
+---
+
+## Criterion medians
+
+The [published reference run](https://github.com/Latias94/afterpose#benchmarks--stress-testing) used Apple Silicon (arm64), one thread, release optimization, `glam 0.34.4` and Criterion 0.8. These are the post-audit medians. The full pipeline includes animated input, regular cuts and palette writes. The [C++ comparison](../cpp-shootout/) uses a separate run and different kernel boundaries.
+
+| Benchmark | `std` | `deterministic` |
+|---|---:|---:|
+| `fk/refresh_all_64`<br />Full 64-bone humanoid FK | 342 ns | 343 ns |
+| `fk/refresh_subtree_arm_6`<br />**11.8x faster** via Nested Set dirty-bitmap partial FK | 29.1 ns | 29.1 ns |
+| `inertialize/spring_64`<br />64-bone C¹ SO(3) spring inertializer | 1.92 µs | 1.90 µs |
+| `inertialize/dead_blend_64`<br />64-bone DeadBlend inertializer (multi-turn unwrap) | 4.91 µs | 4.85 µs |
+| `ik/two_bone`<br />Analytical Two-Bone with C¹ soften + trial FK guard | 574 ns | 567 ns |
+| `ik/look_at`<br />Damped yaw/pitch + rear-meridian hysteresis anti-flip | 213 ns | 219 ns |
+| `ik/node_constraints_4`<br />4 topologically sorted Roll/Rotation constraints | 89.8 ns | 101 ns |
+| `ik/ccd_6_seg_limited`<br />6-segment constrained chain (10 iters max) | 11.24 µs | 11.43 µs |
+| `ik/fabrik_6_seg_limited`<br />6-segment constrained FABRIK (10 iters max) | 23.83 µs | 24.75 µs |
+| `ik/tree_fabrik_dual_arms`<br />Dual-arm Tree FABRIK with shared base + limits | 78.10 µs | 81.09 µs |
+| `foot_ik/analytic_slope`<br />Bipedal Foot-Planting + FootLock on 20° slope | 1.75 µs | 1.74 µs |
+| `foot_ik/rapier3d_slope`<br />Same with live `rapier3d` BVH + carrier tracking | 2.90 µs | 2.88 µs |
+| `spring_bone/hair_16_nodes_4_colliders`<br />4 hair strands, 4 colliders, procedural wind | 14.27 µs | 14.17 µs |
+| `spring_bone/hair_cape_32_nodes_8_colliders_xpbd`<br />32 nodes, 8 colliders, lateral XPBD cloth constraints | 29.91 µs | 29.68 µs |
+| `pipeline/single_char_full_7_stage_64_bones`<br />Animated walk and gaze, transitions every 30 frames, 64 skinning matrices | 23.09 µs | 22.56 µs |
+| `pipeline/crowd_100_chars_full_7_stage_64_bones`<br />100 characters with staggered transitions on one core (~13.8% of a 60 fps frame) | 2.31 ms | 2.29 ms |
+| `motion_matching_27d/aabb_exact/10000`<br />vs 80.4 µs early-exit brute-force (**13.7x** speedup) | 6.11 µs | 5.87 µs |
+| `motion_matching_27d/aabb_exact/100000`<br />vs 674 µs early-exit brute-force (**39.6x** speedup) | 16.94 µs | 17.00 µs |
+| `motion_matching_27d/aabb_exact/200000`<br />vs 1.38 ms early-exit brute-force (**44.1x** speedup) | 31.60 µs | 31.27 µs |
+| `trajectory_advance_and_predict_4_horizons`<br />Critically damped spring predictor (4 horizons) | 359 ns | 375 ns |
+
+The crowd consumes roughly 2.29 of 16.67 ms at 60 fps. That leaves about 14.38 ms on the same core for other work in this fixture. For the 200k search the baseline is an exact early-exit scan. The benchmark checks that both searches select the same frame before timing them.
+
+## Reproduce both backends
+
+Run from the workspace root. The harness enables `deterministic` by default. Its dependencies retain `std` when the harness defaults are disabled. The search bench also runs 50k rows, for which this reference table has no published Criterion median.
+
+```bash
+cargo bench --locked -p afterpose-tests --bench solvers_bench
+cargo bench --locked -p afterpose-tests --bench motion_matching_bench
+cargo bench --locked -p afterpose-tests --no-default-features --bench solvers_bench
+cargo bench --locked -p afterpose-tests --no-default-features --bench motion_matching_bench
+```
+
+## Check 10,000 adversarial frames
+
+The [stability test](https://github.com/Latias94/afterpose/blob/main/crates/afterpose-tests/tests/stress_stability.rs) maintains continuous histories through variable and extreme time steps, teleports, non-uniform and mirrored scales, 180° reversals, moving and disappearing elevators and wind gusts. Each display tick checks finite locals and skin matrices, squared quaternion length within `1e-3` of one, and a head-to-hair distance below `1.5 * max_scale`.
+
+```bash
+cargo nextest run --locked -p afterpose-tests --test stress_stability --release
+cargo nextest run --locked -p afterpose-tests --test zero_alloc
+```
+
+Use the stress test to catch unstable states. Use Criterion to measure time. Report CPU, compiler, features, dependency versions and the exact fixture alongside new measurements.

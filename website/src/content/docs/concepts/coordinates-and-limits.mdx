@@ -1,0 +1,33 @@
+---
+title: Coordinates and limits
+description: Match world handedness, rig-local bone axes and joint limit frames.
+---
+
+## Declare the world basis
+
+| `CoordSystem` preset | Hand | Up | Forward |
+| --- | --- | --- | --- |
+| `RH_Y_UP` | Right | +Y | −Z |
+| `RH_Y_UP_POS_Z` | Right | +Y | +Z |
+| `LH_Y_UP` | Left | +Y | +Z |
+| `LH_Z_UP` | Left | +Z | +X |
+
+`CoordSystem::try_new(up, forward, handedness)` validates and orthonormalizes a custom basis. Use the same convention for targets, root motion, ground normals and trajectory projections.
+
+## Read the local axes
+
+An artist can orient a chain along local +X in a Y-up scene. Determine forward from the rest bone and child offsets in the DCC tool. For gaze, use a signed `BoneAxis` such as `PosX` or `NegZ`, plus a distinct primary axis. For a knee, provide its local hinge axis separately from the pelvis-local pole direction.
+
+`JointLimit` uses a canonical rest direction of +Y. `JointLimit::canonical_axis_rotation` establishes the axis mapping and `local_frame` rotates the limit relative to that rest frame. Inspect a single known rotation before copying settings to a mirrored side.
+
+## Select a shape
+
+| Variant | Use | Boundary behavior |
+| --- | --- | --- |
+| `Cone` | Symmetric shoulder swing | Half-angle from +Y. A clamped −Y direction resolves toward +Z. |
+| `EllipticalCone` | Different inward and outward shoulder reach | Four signed quadrants with separate angular magnitudes. Closest-point projection uses an `f64` Newton solve. |
+| `Hinge` | Knee or elbow | Rotation around +X in the YZ plane. At ±X, clamp the zero angle into the signed interval. |
+| `Spherical` | Independent VRM pitch and yaw bounds | Pitch up to π, yaw up to π/2. At −Y use pitch π, at ±X use zero pitch. |
+| `SwingTwist` | Swing with bounded axial roll | Decompose rotation, constrain `SwingLimit` and clamp twist between signed angles. |
+
+The singularity choices follow the VRM limit conventions. For a hinge with equally close stops at −Y, the canonical +Z side wins in either handedness. Supply angles through `Radians::from_degrees` when authoring in degrees.

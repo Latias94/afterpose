@@ -1,0 +1,292 @@
+---
+title: Host engine integration
+description: Connect an ECS or transform hierarchy to afterpose, from rig import and world queries to skinning, floating origins and rollback.
+---
+import Mermaid from '../../../components/Mermaid.astro';
+
+Start with one character carrying a tool. The renderer needs joints in mesh order, the tool needs a world transform, and the animation sampler needs its original locals on the next tick. **Keep the pose in world space and convert at each output.** One solve can serve all three consumers.
+
+## Prepare the rig once
+
+A glTF skin, an FBX hierarchy and a DCC export can all number nodes differently. Give each imported node a dense temporary index in insertion order. Translate parent references to those indices before calling `SkeletonBuilder::add_bone`. Include intermediate transform nodes even when they have no skin weights. Convert units and axes consistently across locals, mesh data and inverse binds.
+
+This example inserts the wrist first. Its parent is entry 2, which the builder will see later. `SkeletonBuilder::build` validates the forest and returns the [depth-first skeleton](../../concepts/skeleton-and-dirty-fk/) and a `SkeletonRemap`. Run the Rust blocks through Pattern B in order inside `fn main()` with the [core dependencies](../../getting-started/installation/).
+
+```rust
+use std::sync::Arc;
+use afterpose::{BoneId, CoordSystem, Pose, Skeleton, SkeletonBuilder,
+    SkeletonNames, SkeletonRemap, Transform, pipeline::PosePipeline};
+use glam::{Affine3A, Mat4, Vec3};
+
+type HostNodeId = usize; // Slot in a character's transform array.
+let host_ids: [HostNodeId; 3] = [7, 4, 9];
+let mut builder = SkeletonBuilder::new(CoordSystem::RH_Y_UP);
+let wrist = builder.add_bone(Some(2), Transform::from_translation(Vec3::X));
+let arm = builder.add_bone(None, Transform::IDENTITY);
+let elbow = builder.add_bone(Some(arm), Transform::from_translation(Vec3::X));
+let (rig, SkeletonRemap { old_to_new, new_to_old }) = builder.build().unwrap();
+let skeleton: Arc<Skeleton> = Arc::new(rig);
+let bone = |old: u16| old_to_new[usize::from(old)];
+
+let dfs_to_host: Box<[HostNodeId]> = new_to_old.iter()
+    .map(|&old| host_ids[usize::from(old)]).collect();
+let names = SkeletonNames::from_pairs(vec![("hand.R".into(), bone(wrist))]);
+let hand = names.get("hand.R").unwrap();
+assert_eq!(&*dfs_to_host, &[4, 9, 7]);
+assert_eq!(dfs_to_host[hand.index()], 7);
+
+// This sleeve binds only the wrist and elbow, in that order.
+let palette_bones: Box<[BoneId]> = Box::new([hand, bone(elbow)]);
+let inv_bind: Box<[Affine3A]> = Box::new([
+    Affine3A::from_translation(-2.0 * Vec3::X),
+    Affine3A::from_translation(-Vec3::X),
+]);
+```
+
+Cache three read-only mappings alongside `Arc<Skeleton>`.
+
+| Consumer | Lookup | Lifetime |
+| --- | --- | --- |
+| Sampler and ECS | `dfs_to_host[bone.index()]` via `new_to_old` | Per rig layout. Bind instance-specific entity handles at spawn. |
+| Renderer | `palette_bones[i]` via `old_to_new` and the matching `inv_bind[i]` | Per mesh skin, preserving `skin.joints` order and subsets. |
+| Gameplay | `SkeletonNames::get` → semantic `BoneId` fields | Resolve once at import. Report missing required sockets here. |
+
+This sleeve uses the rest pose as its bind pose. For real assets use the supplied inverse binds. Validate all indices and lengths at load time. Allocate the pose, solver history and output buffers at spawn.
+
+```rust
+use afterpose::inertialize::{InertializerConfig, InertializerState};
+
+let mut pose = Pose::from_rest(&skeleton);
+let config = InertializerConfig::default();
+let mut history = InertializerState::new(&skeleton, config.mode);
+let mut matrices = vec![Mat4::IDENTITY; palette_bones.len()];
+let mut affines = vec![Affine3A::IDENTITY; palette_bones.len()];
+let mut transforms = [Transform::IDENTITY; 10];
+transforms[7] = Transform::from_translation(Vec3::X);
+transforms[9] = Transform::from_translation(Vec3::X);
+```
+
+## Choose a zero-allocation output path
+
+<Mermaid label="Gather once. A renderer can consume the solved pose directly, while gameplay can read individual sockets or publish changed locals." source={`flowchart TD
+  A[Sampled host locals + world root] --> B[0 · gather_with]
+  B --> C[1–6 · Fixed tick solvers]
+  C -->|Save| D[Tier 1 checkpoint]
+  C -->|Display copy| E[7 · Spring Bone]
+  E --> F[finish]
+  F --> G[A · Mapped palette]
+  F --> H[B · Dirty locals]
+  G --> I[Mesh draw]
+  H --> J[ECS hierarchy]
+  C --> K[Gameplay sockets]`} />
+
+Use `root` for the world transform **above** the first imported bone. Include that bone's local TRS exactly once. `PosePipeline::gather_with` accepts `impl FnMut(BoneId) -> Transform` and reads the component array directly. No intermediate DFS `Vec<Transform>` is needed.
+
+```rust
+let fixed_dt = 1.0 / 60.0;
+let root = Affine3A::from_translation(3.0 * Vec3::Y);
+let mut frame = PosePipeline::new(&skeleton, &mut pose, fixed_dt);
+frame.gather_with(root, |id| transforms[dfs_to_host[id.index()]]);
+frame.stage(|_, p, dt| history.update(&config, p, None, dt));
+frame.refresh_models();
+// Insert stages 2–6 here. Save the simulation pose before display work.
+let solved = frame.finish();
+```
+
+Use the [seven-stage pipeline](../seven-stage-pipeline/) for probes, pelvis adjustment, limb IK, aim and angular limits. If simulation and rendering run at different rates, copy the latest Tier 1 pose into a reusable display pose, run Stage 7 with display time and call `finish()` on that frame too. Outside a pipeline, `Pose::reset_from_fn` takes the same root and closure and starts a fresh sample.
+
+### Pattern A · Direct GPU palette
+
+Choose this path when the renderer owns skinning. Keep the ECS sample untouched. All procedural rotations live in the pose, so the host can skip saving and restoring animated rotations around each draw.
+
+For joint slot `i`, the writer computes `space_from_world * world_from_joint * inv_bind[i]`. Use the inverse of the **current mesh world transform** when the draw applies that transform. Pass `Affine3A::IDENTITY` for world-space output. Leave `pose.root()` in world space for probes and sockets.
+
+```rust
+let world_from_mesh = root; // This sleeve moves with the character.
+let mesh_from_world = afterpose::math::try_invert_affine(world_from_mesh).unwrap();
+solved.write_skin_matrices_mapped(
+    &skeleton, mesh_from_world, &palette_bones, &inv_bind, &mut matrices,
+).unwrap();
+assert_eq!(matrices, [Mat4::IDENTITY; 2]);
+```
+
+The mesh transform cancels the root translation, so both joints produce identity at bind time. Run the writer once per mesh. `palette_bones`, `inv_bind` and `out` must have equal lengths. Both mapped writers return `Result<(), PoseError>`. Reject `PoseError::InvalidBone { bone, len }` as a stale or malformed rig binding.
+
+For a 3×4 GPU storage buffer (SSBO), write into a reusable `&mut [Affine3A]` and pack three `vec4` rows per joint to match the shader's stride. Check layout before upload. The same affines can feed a host `skinned_bounds` pass. Transform each joint's bind-space influence box and union the results for a conservative bound with normalized, nonnegative skin weights.
+
+```rust
+solved.write_skin_affines_mapped(
+    &skeleton, mesh_from_world, &palette_bones, &inv_bind, &mut affines,
+).unwrap();
+assert_eq!(affines, [Affine3A::IDENTITY; 2]);
+```
+
+### Pattern B · Sparse ECS writeback and sockets
+
+Choose this path when other systems read the transform hierarchy. Start with host locals populated by this tick's sampler. Scatter after `finish()`, then run host hierarchy propagation. Ensure even unkeyed channels start the next tick from clean animation inputs. To exercise a sparse edit, turn the wrist after the bind-pose checks.
+
+```rust
+solved.set_local_rotation(&skeleton, hand, glam::Quat::from_rotation_z(0.5));
+solved.finalize_rotations(&skeleton);
+if solved.has_dirty_locals() {
+    for id in solved.dirty_locals_iter() {
+        transforms[dfs_to_host[id.index()]] = solved.local(id);
+    }
+}
+assert_eq!(transforms[7], solved.local(hand));
+let socket_local = Affine3A::from_translation(Vec3::Z);
+let world_from_tool = solved.model_lazy(&skeleton, hand) * socket_local;
+assert_eq!(Vec3::from(world_from_tool.translation), Vec3::new(2.0, 3.0, 1.0));
+```
+
+**Local writeback and FK freshness are independent.** A moving parent changes the tool's world transform even when the wrist has no local edits. Read sockets outside the dirty guard. `pose.models_if_synced()` returns `Option<&[Affine3A]>` for a read-only bulk consumer. Use `pose.refresh_all_and_models(&skeleton)` to synchronize and borrow the full slice when needed.
+
+For a two-handed tool, solve the dominant arm first, read its weapon socket, then solve the support hand against the grip. Freeze the target before changing any ancestor that drives it. Break circular dependencies with an independent host target or a checkpointed prior-tick socket. Read gameplay sockets before springs and visual sockets for cameras or VFX after display work.
+
+## Bridge the physics world
+
+Borrow a [read-only query view](../../solvers/rapier3d-and-custom-physics/) after the physics step for the same tick. Use world units throughout and exclude the character's own shapes and sensors before selecting a hit.
+
+| Host access | Integration | Stable identity |
+| --- | --- | --- |
+| Direct Rapier query pipeline | `afterpose_rapier3d::RapierSpatialQuery::new(filtered_pipeline)` | `carrier_id_for_body` and `body_handle_from_carrier_id` convert between `RigidBodyHandle` and `CarrierId`. Validate the decoded handle against the live body set. |
+| Engine `PhysicsWorld` facade | Implement `SpatialQuery` on a short-lived borrow | Use `CarrierId(entity_bits)` including the generation. Return `None` when the entity has gone away. |
+
+In this adapter, `ray_hits` streams candidates from the host broadphase and narrow phase. `owner` and `moving_body` contain generation-tagged entity bits. `shape_id` breaks ties between shapes on one body. Static hits have no moving body.
+
+```rust
+use afterpose::{CarrierId, RaycastHit, SpatialQuery};
+
+struct Ground<'a> {
+    world: &'a PhysicsWorld,
+    character: u64,
+}
+
+impl SpatialQuery for Ground<'_> {
+    fn cast_ray(&self, origin: Vec3, dir: Vec3, max: f32) -> Option<RaycastHit> {
+        let hit = self.world.ray_hits(origin, dir, max)
+            .filter(|h| h.owner != self.character && !h.sensor)
+            .filter(|h| (0.0..=max).contains(&h.distance))
+            .min_by(|a, b| a.distance.partial_cmp(&b.distance).unwrap()
+                .then_with(|| (a.owner, a.shape_id).cmp(&(b.owner, b.shape_id))))?;
+        Some(RaycastHit {
+            distance: hit.distance,
+            point: hit.point,
+            normal: hit.unit_normal,
+            carrier_id: hit.moving_body.map(CarrierId),
+        })
+    }
+
+    fn carrier_transform(&self, id: CarrierId) -> Option<Affine3A> {
+        self.world.world_from_body(id.0)
+    }
+}
+```
+
+The default `cast_sphere` returns `SphereCastResult::Unsupported`, enabling the ankle and optional toe dual-ray fallback. If the backend performed a sweep and found nothing, return `Miss` to stop probing. Test equal distances in reversed traversal order and [remove a moving carrier](../moving-platforms-foot-ik/) mid-stance.
+
+## Connect grips, wind and scene colliders
+
+### Solve position before orientation
+
+At Stage 4, convert the weapon grip, door handle or ledge frame to the desired wrist frame using the authored hand offset. Put its world position in `arm_goal.target` and pass its world orientation as a unit `Quat`. A softened reach can still benefit from alignment.
+
+```rust
+use afterpose::ik::{apply_two_bone_ik, apply_end_effector_rotation};
+
+let reached = apply_two_bone_ik(&skeleton, &mut pose, &arm_goal);
+let aligned = apply_end_effector_rotation(
+    &skeleton, &mut pose, arm_goal.end, target_world_rotation, arm_goal.weight,
+);
+```
+
+For longer chains, replace the first call with `apply_fabrik(&skeleton, &mut pose, &chain, target, &mut scratch)` or a [CCD solve](../../solvers/fabrik-ccd-and-coupling/). Pass the terminal `BoneId` to `apply_end_effector_rotation` afterward. The helper handles non-uniform or mirrored parent scale. It returns `false` for an unusable parent frame or invalid input. Check the final socket after any later constraint that can rotate an ancestor.
+
+### Feed the display step
+
+At Stage 7, sample the engine wind field at the character and convert it to world acceleration in m/s². Cull nearby obstacles against the strand envelope in the host broadphase. Here a held prop contributes one sphere in prop-local coordinates.
+
+```rust
+use afterpose::NoopDebugSink;
+use afterpose::spring_bone::{ColliderShape, ExternalForceInput,
+    ExternalSpringCollider, step_spring_bones};
+
+let obstacles = [ExternalSpringCollider {
+    shape: ColliderShape::Sphere {
+        offset: Vec3::ZERO, radius: 0.12, inside: false,
+    },
+    world_transform: world_from_tool,
+}];
+let forces = ExternalForceInput {
+    constant_wind: wind_acceleration,
+    external_colliders: &obstacles,
+    ..Default::default()
+};
+step_spring_bones(&skeleton, &mut display_pose, &springs, &mut particles,
+    &forces, display_dt, &mut NoopDebugSink);
+```
+
+`ExternalForceInput::external_colliders` borrows `&'a [ExternalSpringCollider]` and defaults to `&[]`. Contacts run alongside [rig colliders](../../solvers/spring-bone-and-xpbd/). For crowds, fill a preallocated buffer with props, other characters and world obstacles in stable ID order. Pass only its populated prefix. Keep that storage alive through the step.
+
+## Handle engine events
+
+| Host event | Tier 1 · simulation | Tier 2 · display |
+| --- | --- | --- |
+| Normal fixed/render tick | Gather a fresh sample, run stages 1–6 and checkpoint. | Run springs once per displayed frame, then write palettes. |
+| Network rollback replay | Restore the preceding checkpoint and replay corrected ticks with historical queries. | Skip intermediate steps. Compensate once at the corrected display time. |
+| Floating-origin world rebase | Shift world positions and histories together at a tick boundary. | Shift particles and center frames before the next step. |
+| Teleport / respawn | Gather the new root. Reset foot locks and predictor. Reset local histories and matcher for a fresh spawn. | Call `particles.notify_teleport(new_root)` to reseed while preserving wind time. |
+| Clip cut / state-machine transition | Call `history.trigger_transition(&config, pose.locals(), None, None)` once after gathering the destination, before Stage 1. | Keep continuous secondary motion. |
+| Cutscene camera cut | Keep character state. Resample any camera-driven target on its scheduled tick. | Reset camera interpolation only if the viewpoint jumps. |
+| Distance LOD cull → wake-up | Keep gameplay ticks running. Refresh the current sample and contacts on wake. | Skip hidden draws. Reseed stale springs on wake and resume with a normal frame delta. |
+
+### Rebase a floating origin
+
+If the origin moves 1,000 units east, existing world positions move 1,000 units west. Apply `delta = -origin_shift` exactly once to each live buffer, together with the physics world, mesh transforms, targets and cached world sockets.
+
+```rust
+let delta = -origin_shift;
+pose.shift_origin(delta);
+locks.shift_origin(delta); // FootPlantingState includes both foot locks.
+particles.shift_origin(&springs, delta);
+predictor.shift_origin(delta);
+```
+
+- `Pose` translates its world frame. Shift a separate display pose too if it will be reused.
+- `FootPlantingState` shifts static world anchors and position history. Carrier-local anchors keep their `CarrierId` and local coordinates. Call `FootLockState::shift_origin(delta)` on independently stored locks only.
+- `SpringRigState` translates both Verlet samples for `World` particles. `CharacterRoot` and `CenterBone` shift their reference frames and keep local offsets.
+- `TrajectoryPredictorState` shifts world position history. `InertializerState`, `LookAtState`, `AngularVelocityState` and `MatcherState` are origin-invariant because their state is local or frame-indexed.
+
+This runs in place with zero allocations. Check that a planted foot stays on its deck and hair keeps the same velocity without a visible pop. Store the origin with every checkpoint and replay rebase events at their original ticks so recorded contacts and poses share a frame.
+
+## Checkpoint and replay deterministically
+
+1. **Save Tier 1 at Stage 6.** Preallocate matching ring slots. Use `copy_from` for the pose, inertializer, foot planting, gaze, angular limiter, matcher and predictor. Include host input, clip clocks, root motion and any delayed socket targets. Use `serde` for serialized snapshots and check rig and database versions before restore.
+2. **Reconstruct the original queries.** When physics lacks bit-reproducible results, capture `RecordedSpatialQuery` with ordered ray and sweep responses, including misses, and carrier transforms per tick. Use a fresh `cursor()` per replay. If a correction changes the probes, query a restored world for the new geometry.
+3. **Reconcile Tier 2 once.** Keep `SpringRigState` outside the ring. Compare predicted and corrected pre-spring poses at the same display time and origin. Call `particles.compensate_rollback_shift(&skeleton, &springs, &predicted, &corrected, 1.0)` before advancing springs.
+
+Enable `deterministic` for authoritative math. Feed identical fixed steps and sample bits into Stage 0. Keep interpolation order stable and avoid platform-dependent fused multiply-add (FMA) in the host sampler. Audit Cargo feature unification for `glam/scalar-math`, which can change the host SIMD layout. Compare Tier 1 locals across targets before comparing rendered output. See the [checkpoint implementation](../rollback-netcode/) and [determinism tests](../../concepts/determinism-and-ftz/).
+
+## Scale across worker threads
+
+`Send + Sync` is checked at compile time for immutable rig data and mutable runtime types. Partition jobs by character. Give each worker exclusive access to the character it updates.
+
+| Share read-only | Own per character |
+| --- | --- |
+| `Arc<Skeleton>`, `Arc<SpringRigConfig>`, `Arc<NodeConstraintPlan>`, `Arc<MotionDatabase>` and index tables | `Pose`, solver states, checkpoint ring, `SolverScratch::with_capacity(max_chain_len)` and disjoint palette slices |
+
+Borrow one immutable physics view for the tick. Resolve cross-character socket dependencies before dispatch or use saved targets. Join jobs before hierarchy propagation and GPU upload. This keeps locks out of the solver loop.
+
+The [single-core benchmark](../../benchmarks/benchmarks/) measured **2.29 ms for 100 active 64-bone characters** with seven stages on Apple Silicon, about **13.8% of one core at 60 fps**. Measure host sampling, broadphase and upload separately.
+
+## Pre-ship checklist
+
+- **Do** test a child-first import and two meshes with different joint orders.
+- **Do** verify bind-pose output with a translated mesh and a nonidentity root.
+- **Don't** feed last frame's procedural rotations back into the sampler.
+- **Don't** gate world socket reads on local writeback flags.
+- **Do** exclude self hits and break equal-distance ties with stable IDs.
+- **Don't** advance display springs on intermediate replay ticks.
+- **Do** replay a rebase with a planted foot on a moving platform.
+- **Don't** share mutable scratch or grow collider buffers inside a worker job.
+- **Do** compare Stage 6 results across targets and count allocations after warm-up.

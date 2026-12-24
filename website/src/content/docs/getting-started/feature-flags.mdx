@@ -1,0 +1,29 @@
+---
+title: Feature flags
+description: Select math, serialization, ABI and interoperability features for afterpose.
+---
+
+Choose at least one of `std`, `libm` or `deterministic`. Disabling every math backend triggers a compile error in core.
+
+| Core flag | Default | What it enables |
+| --- | --- | --- |
+| `std` | Yes | `glam/std` and standard library math when `libm` is absent. |
+| `libm` | No | The `libm` dependency and `glam/nostd-libm`. Routes transcendental functions through the portable backend, even with `std`. |
+| `deterministic` | No | Enables `libm`. Use for cross-ISA replay with identical input bits. |
+| `serde` | No | `serde` with derive and alloc, plus `glam/serde`. Enables serialization of configs, skeletons and supported snapshots. |
+| `bytemuck` | No | `glam/bytemuck` and `Pod` / `Zeroable` for the 48-byte, 16-byte-aligned `Transform`. |
+| `mint` | No | `glam/mint-05` conversions for compatible math types. |
+
+## Feature unification
+
+`afterpose-motion-matching` exposes `std`, `libm`, `deterministic` and `serde` and forwards them to core. Enable its own `serde` flag to serialize matcher state. `afterpose-rapier3d` requires `std`. You can still combine that adapter with deterministic core math.
+
+```toml
+[dependencies]
+afterpose = { version = "0.1", features = ["deterministic", "bytemuck"] }
+afterpose-rapier3d = "0.1"
+```
+
+## Keep the renderer's math layout
+
+Cargo combines dependency features. Forcing `glam/scalar-math` could change the host's SIMD implementation and alignment assumptions. `glam/core-simd` would introduce a nightly requirement. Core avoids both and also avoids forcing `glam/libm` globally. `afterpose::math` controls sensitive operations locally. See [determinism and FTZ](../../concepts/determinism-and-ftz/).

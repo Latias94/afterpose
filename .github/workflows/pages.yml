@@ -1,0 +1,81 @@
+name: GitHub Pages
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'website/**'
+      - 'crates/afterpose/**'
+      - 'crates/afterpose-motion-matching/**'
+      - 'crates/afterpose-sandbox/**'
+      - scripts/build_wasm_sandbox.py
+      - Cargo.toml
+      - Cargo.lock
+      - '.github/actions/**'
+      - .github/workflows/pages.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: pages
+  cancel-in-progress: false
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  RUST_BACKTRACE: '1'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      pages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Reject checked-in WebAssembly binaries
+        run: |
+          if git ls-files --error-unmatch -- '*.wasm' 2>/dev/null; then
+            echo '::error::Generate the sandbox from source and remove tracked .wasm files.'
+            exit 1
+          fi
+      - uses: ./.github/actions/install-rust
+        with:
+          targets: wasm32-unknown-unknown
+          cache-key: wasm
+      - uses: ./.github/actions/setup-wasm-tools
+        with:
+          binaryen: 'true'
+          npm-cache-path: website/package-lock.json
+      - run: python3 scripts/build_wasm_sandbox.py --profile dist --out website/public/sandbox/pkg
+      - run: npm ci --prefix website --ignore-scripts && npm run build --prefix website
+      - name: Check the published routes and sandbox payload
+        run: |
+          touch website/dist/.nojekyll
+          test -s website/dist/index.html
+          test -s website/dist/getting-started/quickstart/index.html
+          test -s website/dist/sandbox/index.html
+          test -s website/dist/sandbox/pkg/afterpose_sandbox_bg.wasm
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: website/dist
+          include-hidden-files: true
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

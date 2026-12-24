@@ -1,0 +1,39 @@
+---
+title: Skeleton and dirty FK
+description: Understand depth-first bone order, subtree ranges and lazy forward kinematics.
+---
+import Mermaid from '../../../components/Mermaid.astro';
+
+Forward kinematics (FK) composes a bone's local transform with its parent's model transform. A parent change invalidates every descendant model, even when all of those local rotations stay the same.
+
+## A subtree is a slice
+
+`SkeletonBuilder::build` assigns dense `u16` `BoneId` values in DFS pre-order and returns a `SkeletonRemap`. Convert authoring indices through `old_to_new` once. The Nested Set interval for a bone is `bone.index()..skeleton.subtree_end(bone)` with an **exclusive** end.
+
+<Mermaid label="Rotating shoulder 1 invalidates models 1, 2 and 3. The other shoulder starts at the exclusive end, 4." source={`flowchart TD
+  T[0 · Torso] --> A[1 · Shoulder]
+  A --> B[2 · Elbow] --> C[3 · Wrist]
+  T --> D[4 · Other shoulder]
+  D --> E[5 · Other elbow]
+  classDef dirty fill:#164e63,stroke:#22d3ee,color:#fff
+  class A,B,C dirty`} />
+
+This layout makes `is_in_subtree` a pair of index comparisons. A linear pass over the slice encounters parents before children.
+
+## Two meanings of dirty
+
+| Question | API | When it clears |
+| --- | --- | --- |
+| Did the solver change the local TRS? | `is_local_dirty`, `dirty_locals_iter` | The next sample reset clears the writeback flags. |
+| Is the cached model stale? | `is_model_dirty`, `model_if_synced` | Recompute after synchronizing the parent. |
+
+A local setter marks the affected model range. `model_lazy` follows dirty ancestors for one requested model. `refresh_subtree` synchronizes ancestors and then the branch. `refresh_range` takes an **inclusive** end, unlike `subtree_end`.
+
+```rust
+pose.set_local_rotation(&rig, shoulder, rotation);
+let wrist_model = pose.model_lazy(&rig, wrist);
+pose.refresh_subtree(&rig, shoulder);
+assert!(pose.model_if_synced(wrist).is_some());
+```
+
+Use a single `refresh_all` after gathering a whole clip. Switch to partial work for isolated edits. An accessory outside a refreshed range can remain dirty until `write_skin_matrices` flushes pending work. Scatter local changes to an ECS using `dirty_locals_iter` after `finalize_rotations`.

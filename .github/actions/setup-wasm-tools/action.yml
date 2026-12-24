@@ -1,0 +1,39 @@
+name: Set up WebAssembly tools
+description: Match the wasm-bindgen CLI to Cargo.lock and optionally install wasm-opt.
+inputs:
+  npm-cache-path:
+    description: Optional npm lockfile to key the package cache
+    default: ''
+  binaryen:
+    description: Install Binaryen on Linux x86_64
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      with:
+        node-version: '24'
+        cache: ${{ inputs.npm-cache-path != '' && 'npm' || '' }}
+        cache-dependency-path: ${{ inputs.npm-cache-path }}
+    - id: bindgen
+      shell: bash
+      run: |
+        version=$(cargo metadata --format-version 1 --locked --filter-platform wasm32-unknown-unknown |
+          jq -er '[.packages[] | select(.name == "wasm-bindgen") | .version] | unique |
+            if length == 1 then .[0] else error("Expected one locked wasm-bindgen version") end')
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+    - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+      with:
+        tool: wasm-bindgen-cli@${{ steps.bindgen.outputs.version }}
+    - name: Install verified Binaryen 133
+      if: inputs.binaryen == 'true'
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      run: |
+        archive=binaryen-version_133-x86_64-linux.tar.gz
+        curl -fsSL --retry 3 --max-time 120 -o "$archive" \
+          "https://github.com/WebAssembly/binaryen/releases/download/version_133/$archive"
+        echo "2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489  $archive" | sha256sum -c -
+        tar -xzf "$archive"
+        binaryen-version_133/bin/wasm-opt --version
+        echo "$RUNNER_TEMP/binaryen-version_133/bin" >> "$GITHUB_PATH"

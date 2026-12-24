@@ -1,0 +1,35 @@
+---
+title: Spring Bone and XPBD
+description: Tune fixed substeps, inertia, analytical contacts and cloth compliance.
+---
+import SandboxLink from '../../../components/SandboxLink.astro';
+
+<SandboxLink scene="spring-bone">Flick the head or teleport</SandboxLink>
+
+## Keep simulation time stable
+
+`SpringRigBuilder::substep` starts at a fixed `1/60` second, up to four substeps, three constraint iterations, interpolated output and a 12 rad/s angular speed cap. `step_spring_bones` advances persistent particles from a fresh animated pose. Use `step_spring_bones_for_frame` if multiple render passes can visit the same display frame.
+
+For a hood attached to the chest, start with `SimSpace::CenterBone` and `reflect_root_motion: false` so particles ride the center. For a ponytail that should lag acceleration, compare `CharacterRoot` with per-axis translation inertia and `World`. Test a teleport separately from ordinary locomotion. `notify_teleport` reseeds on the next pose while preserving wind time.
+
+## Select an analytical collider
+
+| `ColliderShape` | Parameters | Use |
+| --- | --- | --- |
+| `Sphere` | `offset`, `radius`, `inside` | Head or spherical containment |
+| `Capsule` | `head`, `tail`, `radius`, `inside` | Arm or enclosing tube |
+| `TaperedCapsule` | `head`, `tail`, `radius0`, `radius1` | Limb with changing thickness |
+| `HalfSpacePlane` | `offset`, `normal` | One-sided plane behind a cape |
+| `Obb` | `offset`, `rotation`, `half_extents` | Oriented box around a rigid accessory |
+
+Attach each `SpringColliderConfig` to a bone. Sphere and capsule containment use `inside: true`. Restrict `collider_indices` to relevant obstacles. Enable `collide_rods` when particle-only checks let segments pass through obstacles.
+
+## Include nearby props
+
+After positioning a hand with IK, use `apply_end_effector_rotation` to align the grip before sampling the prop socket. Supply each nearby shape and its world transform as an `ExternalSpringCollider`. `ExternalForceInput::external_colliders` borrows the slice for this step alongside rig colliders and defaults to `&[]`.
+
+On a floating-origin rebase, call `particles.shift_origin(&springs, -origin_shift)` and refresh prop transforms in the new frame. This preserves particle motion. See the [wind and collider example](../../tutorials/host-engine-integration/#feed-the-display-step).
+
+## Constrain the width of a cape
+
+Use `XpbdDistanceConstraintConfig` between node indices of neighboring strands in the same chain. Start from the measured rest distance and `COMPLIANCE_CLOTH` (`1e-4`). Lower compliance for a stiffer link. Increase `constraint_iterations` if lateral error remains large under strong wind. Inspect the [linked-strand example](../../tutorials/spring-bone-hair/) for a complete rig.

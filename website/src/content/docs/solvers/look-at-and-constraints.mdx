@@ -1,0 +1,30 @@
+---
+title: Look-at and constraints
+description: Stabilize gaze across the rear meridian and order VRMC node constraints.
+---
+import SandboxLink from '../../../components/SandboxLink.astro';
+
+<SandboxLink scene="look-at">Track a rear crossing</SandboxLink>
+
+## Maintain one history per joint
+
+For neck and head, keep separate `LookAtState` instances. Set `LookAtConfig::forward_axis` and `primary_axis` from the rest rig. Specify positive magnitudes for each positive and negative yaw and pitch stop. `damp_threshold` controls how motion eases into a stop. A coincident target, invalid axes or singular parent can make `apply_look_at` return `false`.
+
+Near the rear meridian, tiny left/right changes can make yaw alternate between −π and +π. The solver holds the previous side inside a narrow hysteresis band. A crossing greater than π in raw yaw starts a transition via the weighted rest orientation. Pitch uses the unlimited horizontal heading, keeping yaw saturation from amplifying vertical motion.
+
+Try **Via rest** at zero and then at 0.3 seconds. Watch the gaze vector during a rear crossing. Save `previous_yaw` and the active transition together by copying the entire state on rollback.
+
+## Apply VRMC node constraints
+
+Build `NodeConstraintPlan` once so each source is read after its dependencies. For example, transfer half the forearm's roll to a separate helper whose local twist axis is +X.
+
+```rust
+use afterpose::constraint::{ConstraintKind, NodeConstraint, NodeConstraintPlan, apply_node_constraints};
+let plan = NodeConstraintPlan::build(&rig, &[NodeConstraint {
+    source: forearm, destination: helper,
+    kind: ConstraintKind::Roll { axis: glam::Vec3::X }, weight: 0.5,
+}]).unwrap();
+apply_node_constraints(&rig, &mut pose, &plan);
+```
+
+`Roll` transfers twist about a destination-local axis. `Aim` points an axis toward the source position. `Rotation` copies source-local rotation relative to rest. Weight interpolates from destination rest. Plan construction rejects invalid axes, out-of-range IDs, duplicate destinations and cyclic dependencies, including indirect reads through ancestors.

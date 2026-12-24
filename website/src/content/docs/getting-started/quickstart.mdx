@@ -1,0 +1,84 @@
+---
+title: Quickstart
+description: Build a biped, smooth a pose cut, plant both feet and write a GPU palette.
+---
+
+Use the default `afterpose` and `glam` dependencies from [installation](../installation/). This example needs no assets or physics engine. It changes the pelvis height halfway through a one-second sequence and keeps both feet on a flat floor.
+
+## Build once and run 60 ticks
+
+Copy the whole example into `src/main.rs` and run `cargo run`.
+
+```rust
+use afterpose::{CoordSystem, NoopDebugSink, Pose, RaycastFn, RaycastHit,
+    SkeletonBuilder, Transform, math::try_invert_affine};
+use afterpose::foot_ik::{FootPlantingConfig, FootPlantingState, LegConfig, step_foot_planting};
+use afterpose::inertialize::{InertializerConfig, InertializerState};
+use afterpose::pipeline::PosePipeline;
+use glam::{Affine3A, Mat4, Vec3};
+
+fn main() {
+    let mut builder = SkeletonBuilder::new(CoordSystem::RH_Y_UP);
+    let root = builder.add_bone(None, Transform::IDENTITY);
+    let pelvis = builder.add_bone(Some(root), Transform::from_translation(Vec3::Y));
+    let legs = [-0.13, 0.13].map(|x| {
+        let hip = builder.add_bone(Some(pelvis), Transform::from_translation(Vec3::X * x));
+        let knee = builder.add_bone(Some(hip),
+            Transform::from_translation(Vec3::new(0.0, -0.46, -0.10)));
+        let ankle = builder.add_bone(Some(knee),
+            Transform::from_translation(Vec3::new(0.0, -0.46, 0.10)));
+        [hip, knee, ankle]
+    });
+    let (rig, remap) = builder.build().unwrap();
+    let id = |i: u16| remap.old_to_new[i as usize];
+    let feet = FootPlantingConfig {
+        pelvis: id(pelvis),
+        legs: legs.map(|[hip, knee, ankle]| LegConfig {
+            hip: id(hip), knee: id(knee), ankle: id(ankle), ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert!(feet.is_valid_for(&rig));
+    let mut locks = FootPlantingState::default();
+    let config = InertializerConfig::default();
+    let mut history = InertializerState::new(&rig, config.mode);
+    let mut pose = Pose::from_rest(&rig);
+    let mut locals = rig.rest_locals().to_vec();
+    let inverse_bind: Vec<_> = rig.rest_models().iter()
+        .map(|&m| try_invert_affine(m).unwrap()).collect();
+    let mut palette = vec![Mat4::IDENTITY; rig.len()];
+    let floor = RaycastFn(|origin: Vec3, dir: Vec3, max: f32| {
+        if dir.y >= 0.0 { return None; }
+        let t = -origin.y / dir.y;
+        (0.0..=max).contains(&t).then_some(RaycastHit {
+            distance: t, point: origin + t * dir, normal: Vec3::Y, carrier_id: None,
+        })
+    });
+
+    for tick in 0..60 {
+        if tick == 30 {
+            locals[feet.pelvis.index()] = Transform::from_translation(Vec3::Y * 0.93);
+            history.trigger_transition(&config, &locals, None, None);
+        }
+        let mut frame = PosePipeline::new(&rig, &mut pose, 1.0 / 60.0);
+        frame.gather(Affine3A::IDENTITY, &locals).unwrap();
+        frame.stage(|_, p, dt| history.update(&config, p, None, dt));
+        frame.refresh_models();
+        frame.stage(|s, p, dt| step_foot_planting(s, p, &feet, &mut locks,
+            &floor, [Some(true); 2], dt, &mut NoopDebugSink));
+        frame.finish().write_skin_matrices(&rig, &inverse_bind, &mut palette).unwrap();
+    }
+    assert!(palette.iter().all(|matrix| matrix.is_finite()));
+    assert!(locks.foot_locks.iter().all(|foot| foot.locked));
+}
+```
+
+## Inspect the result
+
+The parent above the pelvis lets the solver lower the hips without moving the character root. The bent knees establish a pole direction. Each ankle starts 0.08 units above ground, matching `LegConfig::sole_height`. Both contact flags are true throughout this stationary exercise.
+
+The builder returns insertion indices. `remap.old_to_new` converts them into the DFS order used by the pose and the palette. The rest pose doubles as the bind pose here. For imported meshes, supply the asset's inverse bind matrices in that same order.
+
+`gather` starts each tick from upstream locals. Trigger a transition once per cut. `finish` normalizes dirty rotations, then `write_skin_matrices` refreshes any pending FK and writes `model[i] * inverse_bind[i]`. Upload the resulting `Mat4` slice through your renderer.
+
+Try replacing `Some(true)` with `None` to test inferred contacts, then [split the pipeline into stages](../../tutorials/seven-stage-pipeline/).

@@ -1,0 +1,37 @@
+---
+title: C++ comparison
+description: Compare Rust and C++ FK, IK, cut smoothing and exact pose search on Apple Silicon.
+---
+
+These paired Apple Silicon measurements use C++ `-O3` and two Rust math backends. Read across a row for the same-machine comparison. The [Criterion table](../benchmarks/) times different workloads, including complete pose updates and FK synchronization.
+
+## Pose kernels
+
+| Workload | Rust deterministic | Rust std | C++ | Reference |
+| --- | ---: | ---: | ---: | --- |
+| Full FK, 64 bones | 315.4 ns | 327.9 ns | 430.0 ns | ozz-animation |
+| Arm subtree FK, 6 bones | 25.4 ns | 25.3 ns | 50.3 ns | ozz-animation |
+| Two-Bone IK, raw | 189.5 ns | 112.2 ns | 61.8 ns | ozz-animation |
+| Aim IK, raw | 109.9 ns | 63.2 ns | 32.4 ns | ozz-animation |
+| Inertialization, 64 bones at an active cut | 6.59 µs | 4.01 µs | 0.75 µs | Holden `spring.h` |
+
+**Forward kinematics.** The deterministic path is 1.36× faster for the full pose and 1.98× faster for the arm in this run. A contiguous DFS interval lets a partial refresh touch only the affected models and any dirty ancestors.
+
+**Inverse kinematics.** Both raw kernels favor ozz-animation. The Rust implementation handles scaled and reflected frames, guards singular transforms and uses ordered unfused operations for cross-ISA consistency. Two-Bone adds C¹ soft reach. The higher-level pose path can also check trial FK under non-uniform scale. These timing rows isolate the raw kernels, so they exclude that extra pose work.
+
+**Active cuts.** Holden's cubic `fast_negexp` approximation costs less than evaluating the exponential and the SO(3) left Jacobian for spatial angular velocity. The Rust spring uses the analytical decay and Jacobian. A transition seed and a steady-state frame have different costs.
+
+## Exact Motion Matching
+
+The reference is Daniel Holden's Motion-Matching C++ implementation with raw `f32` scoring. The ratio divides deterministic Rust time by C++ time.
+
+| Frames × 27 dimensions | Rust deterministic | C++ `-O3` | Time ratio |
+| --- | ---: | ---: | ---: |
+| 10,000 | 5.30 µs | 4.31 µs | 1.23× |
+| 50,000 | 14.99 µs | 13.04 µs | 1.15× |
+| 100,000 | 16.76 µs | 14.93 µs | 1.12× |
+| 200,000 | 30.66 µs | 26.84 µs | 1.14× |
+
+At **100k–200k** the measured ratio is **1.12×–1.14×**. Rust ranks in `f64` to prevent overflow when squaring large finite `f32` differences. It also handles `u64` tags and blocked-entry masks, permits negative continuing bias and retains `#![forbid(unsafe_code)]`. The smaller databases have higher ratios. No `std` search values were reported for this paired run.
+
+The workspace ships the Rust Criterion suites. The paired C++ harness is separate, so running `cargo bench` alone reproduces only the Rust workloads. See [ozz-animation](https://github.com/guillaumeblanc/ozz-animation) and [Motion-Matching](https://github.com/orangeduck/Motion-Matching) for the comparison projects.

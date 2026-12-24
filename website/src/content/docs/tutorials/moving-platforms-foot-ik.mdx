@@ -1,0 +1,48 @@
+---
+title: Foot IK on moving platforms
+description: Anchor a planted foot to an elevator and preserve the contact as its deck tilts.
+---
+import SandboxLink from '../../../components/SandboxLink.astro';
+
+Start with the [quickstart](../../getting-started/quickstart/). Replace its floor with a moving plane. The platform needs a stable identity across ticks and a fresh world transform at each tick.
+
+## Supply a carrier
+
+This adapter handles rigid, unscaled deck transforms. Choose a new generation when a platform is replaced, even if it reuses the same entity slot.
+
+```rust
+use afterpose::{CarrierId, RaycastHit, SpatialQuery};
+use glam::{Affine3A, Vec3};
+
+struct Deck { id: CarrierId, world: Affine3A }
+
+impl SpatialQuery for Deck {
+    fn cast_ray(&self, origin: Vec3, dir: Vec3, max: f32) -> Option<RaycastHit> {
+        let normal = self.world.transform_vector3(Vec3::Y);
+        let point = self.world.transform_point3(Vec3::ZERO);
+        let speed = afterpose::math::vec3_dot(normal, dir);
+        if speed >= -1e-6 { return None; }
+        let distance = afterpose::math::vec3_dot(normal, point - origin) / speed;
+        (0.0..=max).contains(&distance).then_some(RaycastHit {
+            point: origin + distance * dir, normal, distance, carrier_id: Some(self.id),
+        })
+    }
+    fn carrier_transform(&self, id: CarrierId) -> Option<Affine3A> {
+        (id == self.id).then_some(self.world)
+    }
+}
+```
+
+Construct `Deck { id: CarrierId(1), world: Affine3A::from_translation(Vec3::Y * height) }` inside the tick loop. Pass it as the floor query. Start with a small vertical displacement, then add a rotation to simulate a ship. Keep the sampled character root consistent with the deck motion.
+
+## Choose the probe strategy
+
+With a positive `sphere_radius`, a `Hit` supplies a surface and `Miss` ends the probe. The default `cast_sphere` returns `Unsupported`, which selects the ankle ray and an optional toe ray. Set `sphere_radius` to zero to choose rays directly. Configure `LegConfig::toe` to get both samples.
+
+If both hits share a carrier and their separation lies within 0.002 units of both tangent planes, the solver blends their normals. Across separate treads it uses the higher point and character up. This avoids aiming a foot down an imaginary ramp.
+
+## Inspect stance and release
+
+`FootLockState` stores `anchor_local` and `anchor_normal_local` in carrier space. The next tick uses `carrier_transform` to recover their world values. `max_slope` limits ankle tilt while the forward axis preserves heading. Test a contact edge with `Some(true)` followed by `Some(false)`. A missing carrier or excessive displacement should release the anchor. Reset `FootPlantingState` when teleporting.
+
+<SandboxLink scene="foot-ik">Inspect foot probes</SandboxLink>

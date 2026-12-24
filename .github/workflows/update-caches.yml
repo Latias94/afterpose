@@ -1,0 +1,131 @@
+name: Update caches
+on:
+  workflow_dispatch:
+    inputs:
+      force_rebuild:
+        description: Discard each bucket before building from scratch
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - 'crates/*/Cargo.toml'
+      - '.github/actions/**'
+      - .github/workflows/update-caches.yml
+  schedule:
+    - cron: "0 2 * * *"
+
+permissions:
+  contents: read
+  actions: write
+concurrency:
+  group: update-caches
+  cancel-in-progress: false
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  RUST_BACKTRACE: '1'
+
+jobs:
+  warm:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        bucket: [host-dev]
+        include:
+          - os: ubuntu-latest
+            bucket: wasm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      # An exact key is immutable. Remove it before lookup for a forced rebuild.
+      - name: Clear the selected bucket on request
+        if: inputs.force_rebuild
+        env: &cache-env
+          GH_TOKEN: ${{ github.token }}
+          PREFIX: afterpose-${{ runner.os }}-${{ runner.arch }}-${{ matrix.bucket }}-
+          FORCE_REBUILD: ${{ inputs.force_rebuild }}
+        shell: bash
+        run: &prune |
+          keep=1
+          if [[ "$FORCE_REBUILD" == true ]]; then keep=0; fi
+          gh cache list --ref refs/heads/main --key "$PREFIX" --limit 1000 \
+            --sort created_at --order desc --json id --jq ".[$keep:][].id" > "$RUNNER_TEMP/cache-ids"
+          while read -r id; do
+            if ! gh cache delete "$id" && ! gh cache delete "$id"; then
+              echo "::warning::Could not delete cache $id from $PREFIX (force_rebuild=${FORCE_REBUILD:-false}). It may have expired or may be reused."
+            fi
+          done < "$RUNNER_TEMP/cache-ids"
+      - uses: ./.github/actions/install-rust
+        id: rust
+        with:
+          cache-key: ${{ matrix.bucket }}
+          targets: ${{ matrix.bucket == 'wasm' && 'wasm32-unknown-unknown' || '' }}
+          save-cache: 'true'
+          cache-on-failure: 'false'
+          lookup-only: ${{ github.event_name == 'schedule' }}
+      - name: Warm native checks and test dependencies
+        if: matrix.bucket == 'host-dev' && steps.rust.outputs.cache-hit != 'true'
+        run: |
+          cargo check --locked --workspace --all-targets --all-features
+          cargo test --locked --workspace --all-features --no-run
+      - name: Warm WebAssembly checks and the Pages distribution build
+        if: matrix.bucket == 'wasm' && steps.rust.outputs.cache-hit != 'true'
+        env:
+          CARGO_PROFILE_DIST_STRIP: none
+        run: |
+          cargo check --locked -p afterpose --target wasm32-unknown-unknown --no-default-features --features deterministic,serde,bytemuck,mint
+          cargo check --locked -p afterpose-motion-matching --target wasm32-unknown-unknown --no-default-features --features deterministic,serde
+          cargo check --locked -p afterpose-sandbox --lib --target wasm32-unknown-unknown
+          cargo build --locked -p afterpose-sandbox --lib --target wasm32-unknown-unknown --profile dist
+      - name: Reserve 2 GiB of the 10 GiB quota for other caches
+        # A failed budget check prevents the post-job save under the immutable key.
+        if: steps.rust.outputs.cache-hit != 'true'
+        env:
+          BUCKET: ${{ matrix.bucket }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import subprocess
+
+          cargo = Path(os.environ.get('CARGO_HOME') or Path.home() / '.cargo').expanduser()
+          target = Path(os.environ.get('CARGO_TARGET_DIR') or 'target')
+          # rust-cache removes unpacked registry sources before uploading.
+          paths = [cargo / 'registry/cache', cargo / 'registry/index', cargo / 'git', target]
+          budget = 1900 * 1024**2
+
+          def measure():
+              size = sum(p.stat().st_size for root in paths for p in root.rglob('*') if p.is_file())
+              print(f'Bucket size: {size / 1024**2:.1f} MiB')
+              return size
+
+          if measure() > budget:
+              # Remove workspace outputs only. Keep compiled third-party dependencies.
+              clean = ['cargo', 'clean', '--locked', '--workspace']
+              if os.environ['BUCKET'] == 'wasm':
+                  clean.extend(['--target', 'wasm32-unknown-unknown'])
+                  subprocess.run([*clean, '--profile', 'dist'], check=True)
+              subprocess.run(clean, check=True)
+              if measure() > budget:
+                  raise SystemExit('Cache exceeds 1900 MiB after pruning. Skipping upload.')
+          PY
+      # The new key is saved post-job. Retain the latest fallback until a later warm run.
+      - name: Prune older versions after a successful warm build
+        if: steps.rust.outputs.cache-hit != 'true' && !inputs.force_rebuild
+        env: *cache-env
+        shell: bash
+        run: *prune

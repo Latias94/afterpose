@@ -1,0 +1,11 @@
+/target
+/repo-ref
+*.orig
+*.bak
+.DS_Store
+
+# Website build outputs & generated WASM sandbox bundle (built in CI / locally via scripts/build_wasm_sandbox.py)
+/website/node_modules
+/website/dist
+/website/.astro
+/website/public/sandbox/pkg

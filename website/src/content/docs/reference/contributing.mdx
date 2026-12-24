@@ -1,0 +1,36 @@
+---
+title: Contributing
+description: Validate clean-room solver changes, deterministic math, allocation behavior and benchmarks.
+---
+
+## Start with an observable case
+
+Describe the input pose, coordinate basis, target, time step and expected invariant. For a singularity, include samples on both sides of the boundary. For rollback, record the first tick that diverges. Use a minimal asset-independent skeleton so a reviewer can run the test without a DCC tool.
+
+Derive changes from public specifications and mathematical descriptions. Keep implementations clean-room and cite the formula or specification you used. The [architecture notes](https://github.com/Latias94/afterpose/blob/main/ARCHITECTURE_RESEARCH.md) document design decisions. Preserve safe Rust in runtime crates and route sensitive operations through `afterpose::math`.
+
+## Run the checks
+
+Use Rust 1.95+ for the whole workspace. The determinism hygiene script uses Python 3.11+ `tomllib`. It checks core feature declarations and production tokens for unsafe code, random-hash containers and restricted math calls. Review numerical behavior separately because a lexical check cannot infer operand types.
+
+```bash
+python3 scripts/check_determinism_hygiene.py
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+cargo nextest run --locked --workspace --all-features
+cargo test --locked --doc --workspace --all-features
+cargo doc --locked --workspace --no-deps --all-features
+```
+
+Check portable configurations independently to avoid feature unification masking a `std` dependency.
+
+```bash
+cargo check --locked -p afterpose --no-default-features --features deterministic
+cargo check --locked -p afterpose-motion-matching --no-default-features --features deterministic
+cargo check --locked -p afterpose --target wasm32-unknown-unknown --no-default-features --features deterministic,serde
+cargo check --locked -p afterpose-sandbox --lib --target wasm32-unknown-unknown
+```
+
+## Report changes
+
+Reproduce [Criterion and stability tests](../../benchmarks/benchmarks/) with identical features and hardware before and after a hot-path change. Include the relevant median, allocation check and any numerical trade-off. Investigate the first differing tick before updating a golden value. For visual changes, include the [scene and capture settings](../sandbox/) that show the difference.

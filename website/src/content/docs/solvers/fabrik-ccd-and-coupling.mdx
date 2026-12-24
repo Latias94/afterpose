@@ -1,0 +1,31 @@
+---
+title: FABRIK, CCD and coupling
+description: Solve constrained chains, coordinate two hands and distribute reach through the torso.
+---
+import SandboxLink from '../../../components/SandboxLink.astro';
+
+<SandboxLink scene="fabrik-ccd">Compare chain solvers</SandboxLink>
+
+## Set up a constrained chain
+
+List adjacent joints from root to tip in `ChainIkConfig::joints`. Give each `ChainIkJointConfig` a bone, weight and `JointLimit`. With `extend_end_bone: None`, the last joint serves as a position marker and retains its local rotation. Add a direction and length to aim a virtual extension instead.
+
+Reserve `SolverScratch::with_capacity(chain.joints.len())` once. Compare the same target on two copies of the input pose.
+
+```rust
+use afterpose::ik::{apply_fabrik, apply_ccd};
+let a = apply_fabrik(&rig, &mut first, &chain, target, &mut scratch);
+let b = apply_ccd(&rig, &mut second, &chain, target, &mut scratch);
+```
+
+FABRIK alternates endpoint and root-pinned passes. CCD rotates from tip toward root, updating the tip immediately and deferring the other downstream positions to a forward pass. Compare `final_distance`, `iterations` and `reached`. If more iterations leave the same residual, check limits, extension and target distance. `max_angular_delta` can bound an update.
+
+## Give two arms a shared base
+
+`apply_fabrik_tree` takes a `TreeFabrikConfig` with independent limbs below `sub_base` and targets in limb order. Reserve scratch for the **sum** of active joint counts. Weighted proposals translate the shared base before fixed-root refinement.
+
+When targets exceed the combined span and `dominant_effector` names an active limb, the solver uses that limb's actual constrained residual to shift the base and solves the others relative to it. Inspect `dominant_fallback`, `max_distance` and `sub_base_shift` before treating a grip as secure.
+
+## Budget torso motion
+
+After applying the foot plan's pelvis shift, use `apply_pelvis_pre_pull_and_slope_bend` with independent `max_drop` and `max_horizontal_shift` budgets. A `SpineBend` can use the averaged ground normal. For an upper-body reach, call `apply_clavicle_reach_and_chest_yaw` before arm IK. Tune `ClavicleReach::start_fraction` so the shoulder joins only near extension. Avoid assigning the same correction twice to a translating tree base and a pelvis pass.

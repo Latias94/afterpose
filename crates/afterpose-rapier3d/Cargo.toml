@@ -1,0 +1,26 @@
+[package]
+name = "afterpose-rapier3d"
+description = "Thin Rapier 3D SpatialQuery adapter for afterpose Foot-Planting and environment probing."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version = "1.89"
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/afterpose-rapier3d"
+readme = "../../README.md"
+keywords = ["rapier", "physics", "ik", "animation", "gamedev"]
+categories = ["game-development", "mathematics"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dependencies]
+afterpose = { workspace = true, features = ["std"] }
+glam = { workspace = true, features = ["std"] }
+rapier3d.workspace = true
+
+[lints]
+workspace = true

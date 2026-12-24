@@ -1,0 +1,8 @@
+---
+interface Props { source: string; label: string }
+const { source, label } = Astro.props;
+---
+<figure class="diagram">
+  <pre data-mermaid>{source.trim()}</pre>
+  <figcaption>{label}</figcaption>
+</figure>

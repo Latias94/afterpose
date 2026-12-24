@@ -1,0 +1,28 @@
+---
+title: Inertialization
+description: Smooth clip discontinuities with Spring or DeadBlend and skip unobserved ticks safely.
+---
+import SandboxLink from '../../../components/SandboxLink.astro';
+
+<SandboxLink scene="inertialization">Compare two cuts</SandboxLink>
+
+Feed `InertializerState::update` a fresh destination sample each tick. Once there is outgoing history, call `trigger_transition` once when playback jumps. Keep the previous output in the state so the filter can calculate the offset to the new clip.
+
+```rust
+history.trigger_transition(&config, &locals, None, None);
+frame.gather(root, &locals).unwrap();
+frame.stage(|_, p, dt| history.update(&config, p, None, dt));
+frame.refresh_models();
+```
+
+## Choose a transition mode
+
+`TransitionMode::Spring` decays position and velocity offsets with a critically damped spring. The SO(3) left Jacobian relates rotation-vector rates to spatial angular velocity. Matching the outgoing velocity at a cut gives C¹ continuity. Reduce `default_halflife` if a planted hand trails its target too long.
+
+`TransitionMode::DeadBlend` extrapolates outgoing motion and blends toward the new sample. Its multi-turn unwrap tracks the rotation branch across repeated half-turns. Fast spins benefit from upstream `JointVelocity` values because two orientations alone cannot encode a turn count. Use the optional bone mask on `trigger_transition` to localize a cut.
+
+## Skip a hidden interval
+
+`fast_forward_spring_ticks(&config, ticks, fixed_dt)` queues unobserved ticks of an active, uninterrupted Spring transition. Keep `fixed_dt` positive and constant across consecutive skips. Supply a fresh sample with `dt = 0` to read the end of that interval before triggering another cut. Without analytical velocities the next update estimates an average across the gap.
+
+DeadBlend returns `FastForwardError::UnsupportedForDeadBlend`. Continue stepping that mode normally. In the sandbox, hold the half-life constant, trigger a cut in each mode and compare the filtered skeleton with the raw pose.

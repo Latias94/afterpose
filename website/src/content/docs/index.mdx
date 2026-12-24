@@ -1,0 +1,122 @@
+---
+title: Deterministic skeletal animation in Rust
+description: Deterministic skeletal pose post-processing in pure Rust, from sampled local transforms to GPU skinning matrices.
+template: splash
+tableOfContents: false
+hero:
+  title: The last mile for character skeletons. <span>Deterministic in Rust.</span>
+---
+import { LinkCard, Tabs, TabItem } from '@astrojs/starlight/components';
+
+<div class="workbench">
+<div class="code-card">
+<Tabs>
+<TabItem label="Pipeline">
+
+```rust
+use afterpose::pipeline::PosePipeline;
+
+let mut frame = PosePipeline::new(&rig, &mut pose, dt);
+frame.gather(root, &locals).unwrap();
+frame.stage(|_, p, dt| {
+    history.update(&config, p, None, dt)
+});
+frame.refresh_models();
+frame.finish().write_skin_matrices(
+    &rig, &inverse_bind, &mut palette,
+).unwrap();
+```
+
+</TabItem>
+<TabItem label="no_std + Rollback">
+
+```toml
+[dependencies.afterpose]
+version = "0.1"
+default-features = false
+features = ["deterministic", "serde"]
+```
+
+```rust
+pose.copy_from(&saved.pose);
+history.copy_from(&saved.history);
+locks.copy_from(&saved.locks);
+```
+
+</TabItem>
+<TabItem label="Motion Matching">
+
+```rust
+use afterpose_motion_matching::{
+    SearchQuery, step_matcher,
+};
+
+let query = SearchQuery::new(&features);
+let event = step_matcher(
+    &db, &config, &mut state,
+    &query, dt, &mut scratch,
+);
+```
+
+</TabItem>
+<TabItem label="Rapier3D">
+
+```rust
+use afterpose::SpatialQuery;
+use afterpose_rapier3d::RapierSpatialQuery;
+use glam::Vec3;
+
+world.step();
+let ground = RapierSpatialQuery::new(
+    world.query_pipeline(),
+);
+let hit = ground.cast_ray(ankle, Vec3::NEG_Y, 1.0);
+```
+
+</TabItem>
+</Tabs>
+</div>
+<div class="workflows">
+<h2>What are you building?</h2>
+<LinkCard title="Host engine integration" description="Connect an ECS, physics and GPU skinning" href="./tutorials/host-engine-integration/" />
+<LinkCard title="Rollback netcode" description="Replay ticks and correct display motion" href="./tutorials/rollback-netcode/" />
+<LinkCard title="Hair and cape physics" description="Connect strands with XPBD constraints" href="./tutorials/spring-bone-hair/" />
+<LinkCard title="Motion Matching" description="Select a gait from a predicted trajectory" href="./tutorials/motion-matching-controller/" />
+</div>
+</div>
+
+<section class="band">
+<h2>Verified metrics</h2>
+<p>Apple Silicon · one core · release · glam 0.34.4 · deterministic</p>
+<div class="metrics">
+  <div><strong>22.56 µs</strong><b>64 bones · 7 active stages</b>100 characters in 2.29 ms, about 13.8% of a 60 fps frame.</div>
+  <div><strong>29.1 ns</strong><b>6-bone arm FK</b>11.8× faster than full FK at 343 ns. A separate comparison measured 1.98× over ozz-animation.</div>
+  <div><strong>31.27 µs</strong><b>200k × 27D exact search</b>44.1× faster than early-exit brute force. Within 1.14× of raw f32 C++ at -O3 in the paired run.</div>
+  <div><strong>0 B</strong><b>Per-frame heap allocations</b>A thread-local counting GlobalAlloc checks solver calls and rollback restores after setup.</div>
+</div>
+<a href="./benchmarks/benchmarks/">Criterion results →</a> <a href="./benchmarks/cpp-shootout/">C++ comparison →</a>
+</section>
+
+<section class="band">
+<h2>One frame, seven stages</h2>
+<p>Gather the pose at stage 0. Replay stages 1–6 on every simulation tick and run springs once for display. <a href="./tutorials/seven-stage-pipeline/">Build the pipeline →</a></p>
+<div class="pipeline">
+  <div>
+  <span>Tier 1 · Rollback-authoritative</span>
+  <ol start="0">{['Gather', 'Inertialize', 'Probe feet', 'Pelvis', 'Limb IK', 'Aim & constraints', 'Angular limit'].map((label, i) => <li><b>0{i}</b>{label}</li>)}</ol>
+  </div>
+  <div><span>Tier 2 · Display</span><ol start="7"><li><b>07</b>Spring Bone</li></ol></div>
+</div>
+</section>
+
+<section class="band">
+<h2>Explore documentation</h2>
+<div class="explore">
+<LinkCard href="./getting-started/quickstart/" title="Getting started" description="Build your first biped." />
+<LinkCard href="./tutorials/" title="Tutorials" description="Integrate a complete workflow." />
+<LinkCard href="./concepts/" title="Concepts" description="Understand FK and determinism." />
+<LinkCard href="./solvers/" title="Solvers & recipes" description="Choose and tune a solver." />
+<LinkCard href="./benchmarks/benchmarks/" title="Benchmarks" description="Budget a frame for your crowd." />
+<LinkCard href="./sandbox/" title="Live 3D Sandbox" description="Inspect all seven scenes in 3D." />
+</div>
+</section>

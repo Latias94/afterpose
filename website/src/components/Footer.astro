@@ -1,0 +1,31 @@
+---
+import Footer from '@astrojs/starlight/components/Footer.astro';
+---
+<Footer />
+<script>
+  const diagrams = Array.from(document.querySelectorAll<HTMLElement>('[data-mermaid]'),
+    el => ({ el, source: el.textContent ?? '' }));
+  if (diagrams.length) {
+    const root = document.documentElement;
+    let version = 0;
+    let queue = Promise.resolve();
+    function redraw() {
+      const id = ++version;
+      queue = queue.then(async () => {
+        const { default: mermaid } = await import('mermaid');
+        if (id !== version) return;
+        mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', suppressErrorRendering: true,
+          theme: root.dataset.theme === 'dark' ? 'dark' : 'neutral', flowchart: { htmlLabels: false } });
+        for (const [i, { el, source }] of diagrams.entries()) {
+          try {
+            const { svg } = await mermaid.render(`diagram-${id}-${i}`, source);
+            if (id !== version) return;
+            el.innerHTML = svg;
+          } catch { el.textContent = source; }
+        }
+      }).catch(() => { for (const { el, source } of diagrams) el.textContent = source; });
+    }
+    new MutationObserver(redraw).observe(root, { attributes: true, attributeFilter: ['data-theme'] });
+    redraw();
+  }
+</script>

@@ -1,0 +1,50 @@
+---
+title: Installation
+description: Choose the Rust crates and math backend for a character controller.
+---
+
+Start with `afterpose` if your engine already samples animation. It accepts a root transform and one local transform per bone. Add Motion Matching for pose selection or the Rapier bridge for ground queries.
+
+## Add dependencies
+
+In `Cargo.toml`, use the same `glam` minor version as the library so vectors and matrices share one Rust type.
+
+```toml
+[dependencies]
+afterpose = "0.1"
+glam = "0.34"
+
+# Optional pose search
+afterpose-motion-matching = "0.1"
+
+# Optional physics integration
+afterpose-rapier3d = "0.1"
+rapier3d = { version = "0.36", default-features = false, features = ["dim3", "f32", "std"] }
+```
+
+For a source checkout, use Cargo path dependencies pointing at the corresponding directories under `crates/` until the versions you need are published.
+
+## Choose a toolchain
+
+| Package | Minimum Rust | Runtime |
+| --- | --- | --- |
+| `afterpose` | 1.85 | `std` or `no_std` + `alloc` |
+| `afterpose-motion-matching` | 1.85 | `std` or `no_std` + `alloc` |
+| `afterpose-rapier3d` | 1.89 | `std` |
+| `afterpose-tests` | 1.89 | Integration tests |
+| `afterpose-sandbox` | 1.95 | Native and WebAssembly |
+
+## Build for rollback without std
+
+Use this dependency set in place of the first one. Supply an allocator in the final application for rig construction, persistent states and scratch buffers.
+
+```toml
+[dependencies]
+afterpose = { version = "0.1", default-features = false, features = ["deterministic", "serde"] }
+afterpose-motion-matching = { version = "0.1", default-features = false, features = ["deterministic"] }
+glam = { version = "0.34", default-features = false }
+```
+
+Run `cargo tree -e features -i glam` to inspect the unified feature set. A dependency that activates `std` can pull it back into the graph. See [feature flags](../feature-flags/) for the backend rules.
+
+Continue with the [first biped](../quickstart/) or [inspect a live character](../../sandbox/?scene=foot-ik).

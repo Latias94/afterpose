@@ -1,0 +1,16 @@
+---
+title: Scope and non-goals
+description: Identify which parts of the animation stack belong to the host application.
+---
+
+`afterpose` begins at sampled local transforms and ends at corrected locals or a skinning palette. Budget the surrounding systems separately when comparing frame times.
+
+| Responsibility | Host application | afterpose |
+| --- | --- | --- |
+| Assets | Parse glTF, FBX or VRM. Decode skins, bind matrices and clips. | Build a skeleton and remap IDs into DFS order. |
+| Playback | Run a state machine, sample and blend animation, own events and root motion. | Optionally select a frame with Motion Matching and smooth discontinuities. |
+| Physics | Step rigid bodies, choose collision layers and retain historical query views. | Probe ground through `SpatialQuery` and simulate constrained secondary bones. |
+| Rendering | Upload buffers, implement GPU skinning shaders and draw meshes. | Write `Mat4` palettes or report changed locals. |
+| Networking | Schedule ticks, store input history and decide when to reconcile. | Copy persistent state and compensate displayed spring particles. |
+
+The native sandbox reads glTF node transforms for debugging. The core stays independent of import formats. A zero-allocation solver measurement excludes a host's renderer, file decoding, custom query implementation and networking buffers.

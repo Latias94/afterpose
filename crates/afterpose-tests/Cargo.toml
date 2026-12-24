@@ -1,0 +1,47 @@
+[package]
+name = "afterpose-tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version = "1.89"
+authors.workspace = true
+repository.workspace = true
+publish = false
+description = "Cross-crate integration tests, zero-allocation checks, stress tests, and Criterion benchmarks for afterpose."
+
+[features]
+default = ["deterministic"]
+deterministic = [
+    "afterpose/deterministic",
+    "afterpose-motion-matching/deterministic",
+]
+
+[dependencies]
+afterpose = { path = "../afterpose", default-features = false, features = ["std", "serde", "bytemuck", "mint"] }
+afterpose-motion-matching = { path = "../afterpose-motion-matching", default-features = false, features = ["std", "serde"] }
+glam.workspace = true
+
+[dev-dependencies]
+afterpose-rapier3d = { path = "../afterpose-rapier3d" }
+rapier3d.workspace = true
+bytemuck.workspace = true
+serde_json = "1"
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
+
+[[bench]]
+name = "solvers_bench"
+harness = false
+
+[[bench]]
+name = "motion_matching_bench"
+harness = false
+
+[lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+std_instead_of_core = "warn"
+alloc_instead_of_core = "warn"
+disallowed_methods = "deny"

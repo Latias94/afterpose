@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Live 3D Sandbox · afterpose</title>
+  <link rel="icon" href="../afterpose-mark.svg">
+  <style>
+    html, body { margin:0; width:100vw; height:100vh; height:100dvh; overflow:hidden; background:#0b0e14; color:#e8f1fb; font:16px/1.55 system-ui,sans-serif }
+    canvas { display:block; width:100%; height:100%; touch-action:none; outline:none }
+    a { position:fixed; bottom:3.25rem; left:360px; border:1px solid #37495c; background:#10141eee; color:#93eafa; text-decoration:none; padding:.3rem .8rem; border-radius:2rem; font-size:.82rem; font-weight:600 }
+    a:hover, a:focus-visible { border-color:#22d3ee; color:white }
+    @media (max-width:500px) { a { left:auto; right:1rem; bottom:3.5rem } }
+    section { position:fixed; z-index:2; left:50%; top:50%; transform:translate(-50%,-50%); width:min(88vw,30rem); max-height:90dvh; overflow:auto; overflow-wrap:anywhere; text-align:center; background:#10141e; border:1px solid #283345; padding:1.5rem; box-sizing:border-box; border-radius:1rem }
+    section + a { left:auto; right:.5rem; bottom:.5rem }
+    section::before { content:''; display:block; margin:0 auto 1rem; width:1.5rem; height:1.5rem; border:.15rem solid #234353; border-top-color:#22d3ee; border-radius:50%; animation:spin .8s linear infinite }
+    section.error::before { display:none }
+    code { display:block; margin-top:.8rem; color:#67e8f9; overflow-wrap:anywhere }
+    @keyframes spin { to { transform:rotate(1turn) } }
+    @media (prefers-reduced-motion:reduce) { section::before { animation:none } }
+  </style>
+</head>
+<body>
+  <canvas id="afterpose-canvas" aria-label="afterpose 3D pose sandbox" tabindex="0"></canvas>
+  <section role="status">Loading the 3D sandbox…</section>
+  <a href="../">← Docs</a>
+  <script type="module">
+    const status = document.querySelector('section');
+    const canvas = document.querySelector('canvas');
+    function fail(message) {
+      status.setAttribute('role', 'alert');
+      status.className = 'error';
+      status.textContent = message;
+    }
+    const gpuError = 'Could not start graphics. Enable hardware acceleration and use a browser with WebGPU or WebGL2.';
+    async function supportsGraphics() {
+      if (navigator.gpu && await navigator.gpu.requestAdapter().catch(() => null)) return true;
+      const gl = document.createElement('canvas').getContext('webgl2');
+      if (!gl) return false;
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+      return true;
+    }
+    async function start() {
+      if (!await supportsGraphics()) return fail(gpuError);
+      let init;
+      try {
+        ({ default: init } = await import('./pkg/afterpose_sandbox.js'));
+      } catch (error) {
+        console.error(error);
+        fail('Sandbox bundle unavailable. Build it before serving the site, then reload.');
+        const command = document.createElement('code');
+        command.textContent = 'python3 scripts/build_wasm_sandbox.py';
+        status.append(command);
+        return;
+      }
+
+      status.textContent = 'Initializing WebAssembly…';
+      let timeout;
+      // wgpu sizes the drawing buffer when it configures the presentation surface.
+      const observer = new MutationObserver(() => {
+        observer.disconnect();
+        clearTimeout(timeout);
+        const errorText = canvas.getAttribute('data-error');
+        if (errorText) return fail(errorText);
+        status.remove();
+        canvas.focus();
+      });
+      observer.observe(canvas, { attributes: true, attributeFilter: ['width', 'height', 'data-error'] });
+      try {
+        await init();
+      } catch (error) {
+        observer.disconnect();
+        console.error(error);
+        fail('WebAssembly failed to start. Reload the page or try a browser with WebAssembly support.');
+        return;
+      }
+      // Start the GPU timeout only after the bundle has finished downloading.
+      if (status.isConnected && !canvas.hasAttribute('data-error')) {
+        timeout = setTimeout(() => {
+          observer.disconnect();
+          fail(gpuError);
+        }, 20000);
+      }
+    }
+    await start();
+  </script>
+</body>
+</html>

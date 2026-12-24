@@ -1,0 +1,18 @@
+<script is:inline>
+  // Apply the initial theme before paint, even when storage is blocked.
+  (() => {
+    let theme = 'dark';
+    try {
+      const stored = localStorage.getItem('starlight-theme');
+      if (stored === null) {
+        localStorage.setItem('starlight-theme', theme);
+      } else if (stored === '') {
+        // Starlight stores an explicit Auto selection as an empty string.
+        theme = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+      } else if (stored === 'light') {
+        theme = 'light';
+      }
+    } catch {}
+    document.documentElement.dataset.theme = theme;
+  })();
+</script>

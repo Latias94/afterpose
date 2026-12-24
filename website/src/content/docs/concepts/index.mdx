@@ -1,0 +1,11 @@
+---
+title: Core concepts
+description: Understand pose memory, coordinate frames and replay boundaries.
+---
+
+A rig answers **which bones exist**. A pose answers **where they are now**. Persistent solver states remember **how they got there**. Keeping those lifetimes separate lets many characters share one rig and replay their histories independently.
+
+- [Skeleton and dirty FK](./skeleton-and-dirty-fk/) explains why changing one shoulder leaves the other arm alone.
+- [Determinism and FTZ](./determinism-and-ftz/) follows a rounding difference from a scalar operation to a frame hash.
+- [Coordinates and limits](./coordinates-and-limits/) connects a DCC bone axis to the solver's canonical frame.
+- [Zero-allocation architecture](./zero-alloc-architecture/) shows where memory is reserved and how to test a frame.

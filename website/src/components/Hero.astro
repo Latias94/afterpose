@@ -1,0 +1,77 @@
+---
+import SandboxLink from './SandboxLink.astro';
+import DefaultHero from '@astrojs/starlight/components/Hero.astro';
+const { data, id } = Astro.locals.starlightRoute.entry;
+const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');
+// Projected joints of a reaching pose. Draw the far limbs first.
+const joints = [[233,229],[210,224],[134,287],[68,360],[96,372],
+  [252,235],[332,271],[320,366],[362,375],[249,189],[260,149],[268,119],
+  [281,90],[296,52],[229,126],[154,162],[87,135],[68,127],
+  [301,137],[382,163],[453,111],[474,104]];
+const parents = [-1,0,1,2,3,0,5,6,7,0,9,10,11,12,11,14,15,16,11,18,19,20];
+const bones = joints.slice(1).map(([x,y], i) => {
+  const [px,py] = joints[parents[i+1]];
+  const length = Math.hypot(x-px,y-py);
+  const radius = Math.min(10, length * .14);
+  return { transform: `translate(${px} ${py}) rotate(${Math.atan2(y-py,x-px)*180/Math.PI})`,
+    length, radius, far: i < 4 || (i >= 13 && i < 17) };
+});
+---
+{id === '404' ? <DefaultHero /> : <>
+<div class="intro">
+  <div>
+    <div class="eyebrow"><img src={`${base}afterpose-mark.svg`} width="28" height="28" alt="" /> <span>v0.1.0 · Pure Rust · #![no_std] + alloc · <span class="license">MIT OR Apache-2.0</span></span></div>
+    <h1 id="_top" data-page-title set:html={data.hero?.title ?? data.title} />
+    <p>Turn sampled animation into a skinning palette. Smooth cuts, plant feet and solve joint constraints in a pipeline that fits your engine.</p>
+    <div class="actions">
+      <a class="start" href={`${base}getting-started/installation/`}>Get Started →</a>
+      <SandboxLink />
+      <a href="https://docs.rs/afterpose">docs.rs ↗</a>
+    </div>
+  </div>
+  <svg class="rig" viewBox="0 0 540 420" role="img" aria-label="A skeletal rig reaching for an amber wrist target, with a violet elbow pole">
+    <defs>
+      <radialGradient id="falloff"><stop stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/></radialGradient>
+      <mask id="grid"><ellipse cx="270" cy="345" rx="290" ry="80" fill="url(#falloff)"/></mask>
+    </defs>
+    <g mask="url(#grid)" stroke="currentColor" opacity=".52" fill="none">
+      {Array.from({length:30},(_,i) => <path d={`M${i*32-210} 270l220 160m-220 0l220 -160`}/>)}
+    </g>
+    <g stroke="currentColor" fill="none">
+      <ellipse cx="230" cy="366" rx="190" ry="37" opacity=".32"/>
+      <ellipse cx="230" cy="366" rx="58" ry="12" stroke-dasharray="6 5"/>
+      <path d="M233 229V366M38 366H432M233 229H125L96 204" stroke-dasharray="3 5" opacity=".72"/>
+      <path d="M147 115Q260 9 402 78M100 291Q146 251 243 254" stroke-dasharray="4 7" opacity=".4"/>
+    </g>
+    <g stroke="currentColor" stroke-width="1.4">
+      {bones.map(({transform, radius:r, length:l, far}) => (
+        <g transform={transform} opacity={far ? .62 : 1}>
+          <path d={`M0 0L${l*.24} ${-r}L${l} 0L${l*.24} ${r}Z`} fill="var(--surface)"/>
+          <path d={`M0 0L${l*.24} ${-r}L${l} 0Z`} fill="currentColor" opacity=".84"/>
+          <path d={`M${l*.24} ${-r}v${2*r}M0 0H${l}`} opacity=".65"/>
+        </g>
+      ))}
+      {joints.map(([cx,cy],i) => <circle cx={cx} cy={cy} r={i === 0 ? 9 : 5} fill="var(--surface)" stroke-width="2.4"/>)}
+      <path d="M277 57L288 27 318 31 325 54 310 79 284 74Z M288 27L299 44 325 54M299 44L284 74" fill="var(--surface)"/>
+      <path d="M302 45L323 52 312 57Z" fill="currentColor"/>
+    </g>
+    <g stroke="var(--pole)" fill="none">
+      <path d="M382 163L431 236M301 137L431 236 453 111" stroke-dasharray="5 5"/>
+      <path d="M431 227l9 9-9 9-9-9Z" stroke-width="2" fill="var(--surface)"/>
+      <path d="M354 154A29 29 0 0 0 405 146" stroke-width="2"/>
+    </g>
+    <g stroke="var(--target)" fill="none" stroke-width="2">
+      <circle cx="474" cy="104" r="18"/><circle cx="474" cy="104" r="5" fill="var(--target)"/>
+      <path d="M474 77v15m0 24v15m-27-27h15m24 0h15"/>
+    </g>
+    <g font-family="monospace" font-size="13" letter-spacing="2">
+      <text x="49" y="201" fill="currentColor">ROOT</text>
+      <text x="443" y="66" fill="var(--target)">TARGET</text>
+      <text x="453" y="241" fill="var(--pole)">POLE</text>
+    </g>
+  </svg>
+</div>
+<ul class="trust">
+  {['#![forbid(unsafe_code)]','Zero alloc hot path','glam 0.34','Cross-ISA bit-exact'].map(item => <li>{item}</li>)}
+</ul>
+</>}

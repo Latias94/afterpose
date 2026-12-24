@@ -1,0 +1,27 @@
+---
+title: Motion Matching
+description: Inspect exact AABB search, tags, negative continuation bias and per-channel costs.
+---
+import SandboxLink from '../../../components/SandboxLink.astro';
+
+<SandboxLink scene="motion-matching">Inspect channel costs</SandboxLink>
+
+## Build a searchable database
+
+`FeatureSchema` fixes channel order, horizons in seconds and weights. Feed `MotionDatabaseBuilder::add_clip` frame-major raw features. For comparable databases, fit one `NormalizationSet::compute_many` and clone it into each builder. Each vector channel shares an isotropic scale across its dimensions.
+
+The two-level `AabbIndex` splits each clip into blocks of up to 64 frames and children of up to 16. Bounds never mix clips. A `u64` tag union can discard a block missing a required bit. An entry mask excludes blocked transitions. At the frame level every required bit must be present and every forbidden bit absent. `MotionFrameMeta::block_transition` reserves a frame for natural playback.
+
+## Preserve exactness with negative bias
+
+1. Score the eligible continuing frame in full, including its possibly negative `continuing_pose_cost_bias`.
+2. If this total is negative, no external candidate with nonnegative distance and penalty can win. Otherwise test block lower bounds before scoring individual rows.
+3. Rank in `f64` to avoid overflowing squared `f32` differences. Equal costs favor the lowest frame index.
+
+Compare `search_aabb` with `search_exact_bruteforce` for a known query. Direct `SearchQuery` windows use frames. `MatcherConfig` uses seconds for `min_jump_sec` and `ignore_clip_end_sec` across clips of different sample rates.
+
+## Read a result
+
+`SearchResult::frame_index` identifies the winning row. `step_matcher` returns an optional `MatchEvent` with `frame` and `transitioned`. `CostBreakdown` exposes `channel_costs`, `continuing_bias` and `reselect_penalty`. Consume its borrowed slice before reusing `SearchScratch`. Public totals round independently to `f32`, so summing the displayed terms can differ slightly.
+
+If direction dominates every match, inspect raw units and normalization before lowering channel weight. The [controller exercise](../../tutorials/motion-matching-controller/) includes a tagged query and a spring trajectory predictor.

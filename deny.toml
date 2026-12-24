@@ -1,0 +1,31 @@
+[graph]
+all-features = true
+
+[advisories]
+yanked = "deny"
+ignore = [
+    { id = "RUSTSEC-2026-0192", reason = "Unmaintained ttf-parser 0.25.1 via winit's sctk-adwaita and ab_glyph. Remove when the sandbox window stack migrates. No fixed release exists." },
+]
+
+[licenses]
+allow = ["Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "MIT", "Unicode-3.0", "Zlib"]
+
+# Only the sandbox's embedded egui typefaces need these font licenses.
+[[licenses.exceptions]]
+crate = "epaint_default_fonts"
+allow = ["OFL-1.1", "Ubuntu-font-1.0"]
+
+[bans]
+# The renderer and physics stack pull in parallel versions of several crates.
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[[bans.features]]
+crate = "glam"
+deny = ["scalar-math", "core-simd", "libm"]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

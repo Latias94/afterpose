@@ -1,0 +1,31 @@
+---
+title: Determinism and FTZ
+description: Learn how scalar arithmetic, deadzones and quaternion tie-breaking support cross-ISA rollback.
+---
+
+A single last-bit difference can change the winner of a pose search. The next frame then starts from a different clip. Cross-ISA replay requires identical input bits, operation order, time steps and external query results.
+
+## Preserve the arithmetic order
+
+`afterpose::math` evaluates sensitive products and sums in a fixed order. For example, `quat_dot` uses a left-associated four-component sum. Unfused scalar operations avoid the extra precision of a fused multiply-add on just one architecture. Quaternion products, vector reductions and affine inversion use controlled paths too.
+
+`deterministic` enables `libm` for transcendental functions. Core leaves the host's SIMD layout alone, avoiding `glam/scalar-math` and nightly `glam/core-simd`. Use the same math layer when generating authoritative inputs. A platform-dependent sampler can inject a discrepancy before stage 0.
+
+## Stop residuals before subnormal drift
+
+Flush-to-zero (FTZ) discards subnormal results. Denormals-are-zero (DAZ) treats subnormal inputs as zero. A decaying spring can therefore settle on different ticks on two processors. The software deadzone uses `DEADZONE_EPS = 1.0e-6` for tiny residuals. `deadzone(x, threshold)` returns zero when the magnitude falls below the threshold or the value is nonfinite. It leaves larger finite values alone.
+
+## Pick a single half-turn
+
+`q` and `-q` encode the same orientation. `quat_abs` normally chooses positive `w`. At a 180° rotation `w` is near zero, so it chooses the sign that makes the largest-magnitude axis component positive. Exact ties prefer X, then Y, then Z. A subnormal sign bit cannot decide which way to turn.
+
+## Verify a complete frame
+
+The [full pipeline test](https://github.com/Latias94/afterpose/blob/main/crates/afterpose-tests/tests/full_pipeline.rs) runs 60 canonical ticks. It hashes each tick's Tier 1 output into a 60-tick rolling FNV-1a digest (**`0x39F2D3D1FE47B3B6`**) and hashes the final skin matrices in column order, mapping signed zero to positive zero and consuming little-endian bytes (**`0x8403F747CD63461F`**). These deterministic golden values identify this fixture and dependency set.
+
+```bash
+python3 scripts/check_determinism_hygiene.py
+cargo nextest run --locked -p afterpose-tests --test full_pipeline
+```
+
+If a replay drifts, compare root inputs, contacts, matcher frame and the first differing local before comparing the final matrix palette. Record physics results per tick as described in [rollback netcode](../../tutorials/rollback-netcode/).

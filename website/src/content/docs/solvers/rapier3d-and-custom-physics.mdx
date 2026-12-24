@@ -1,0 +1,43 @@
+---
+title: Rapier3D and custom physics
+description: Bind ground queries to a Rapier world or implement SpatialQuery in another engine.
+---
+import SandboxLink from '../../../components/SandboxLink.astro';
+
+<SandboxLink scene="foot-ik">Explore the ground probes</SandboxLink>
+
+## Borrow a Rapier query view
+
+Add the [Rapier dependencies](../../getting-started/installation/) and step the world before borrowing its query pipeline. A ray from Y = 2 down to a unit ball should travel one unit.
+
+```rust
+use afterpose::SpatialQuery;
+use afterpose_rapier3d::RapierSpatialQuery;
+use glam::Vec3;
+use rapier3d::prelude::{ColliderBuilder, PhysicsWorld};
+
+fn main() {
+    let mut world = PhysicsWorld::new();
+    world.insert_collider(ColliderBuilder::ball(1.0), None);
+    world.step();
+    let query = RapierSpatialQuery::new(world.query_pipeline());
+    let hit = query.cast_ray(Vec3::Y * 2.0, Vec3::NEG_Y, 2.0).unwrap();
+    assert_eq!(hit.distance, 1.0);
+}
+```
+
+The adapter preserves the caller's filters. Exclude the character and unwanted sensors before solving. Rebuild the borrowed view after each physics step. Equal distances resolve by collider index then generation, so a replay needs stable handle assignments. Fixed and standalone colliders use world anchors. Dynamic and kinematic carriers validate both index and generation.
+
+Use `afterpose_rapier3d::carrier_id_for_body(handle)` to associate a moving body with a foot lock. `afterpose_rapier3d::body_handle_from_carrier_id(id)` recovers the handle. Look it up in the current body set before use because a decoded handle can be stale.
+
+## Adapt a host physics world
+
+Implement `afterpose::SpatialQuery` on a read-only view of the current tick. For an engine with different axes or units, convert the entire query and every result consistently.
+
+| Method | Adapter responsibility |
+| --- | --- |
+| `cast_ray` | Return the closest `RaycastHit` within range, with a world point, unit surface normal, travel distance and optional carrier. `RaycastFn` wraps this operation alone. |
+| `cast_sphere` | Distinguish `Hit`, `Miss` and `Unsupported`. For initial overlap, report zero travel with a valid surface point and normal. |
+| `carrier_transform` | Resolve the generation-tagged `CarrierId` to the current world `Affine3A`. Return `None` after removal. |
+
+For a static heightfield, start with the ray method and the default unsupported sweep. For moving geometry implement the [deck adapter](../../tutorials/moving-platforms-foot-ik/). Test equal-distance hits, a deleted carrier and a starting overlap. The [host engine integration guide](../../tutorials/host-engine-integration/#bridge-the-physics-world) shows how to borrow a world view, filter self hits and preserve entity generations.

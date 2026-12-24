@@ -1,0 +1,23 @@
+---
+title: Foot planting
+description: Keep soles planted on slopes, steps and moving carriers without sliding.
+---
+import SandboxLink from '../../../components/SandboxLink.astro';
+
+<SandboxLink scene="foot-ik">Inspect ankle anchors</SandboxLink>
+
+## Probe before moving the pelvis
+
+Use `step_foot_planting` when there is no torso pass. Otherwise call `probe_foot_planting` once for both legs. Reuse the returned `FootPlantingPlan` in `apply_foot_planting_pelvis` and `solve_foot_planting_legs`. A valid pelvis needs a parent. The root stays under the host controller's control.
+
+The default pelvis budgets allow 0.35 units of drop and 0.10 of lift with a 0.08 second half-life. Start with the rig's actual `sole_height`. A constant ankle height error usually points to that offset or the ankle axis. `max_slope` defaults to 35° and caps tilt at 89° for clearance.
+
+## Diagnose toe sliding
+
+Give each `LegConfig` a toe when using dual rays. The ankle and toe probes inform the surface choice and toe correction. A positive sphere radius uses the sweep first. Only `Unsupported` falls through to rays. A sphere `Miss` can still leave fading solver weight from the previous hit.
+
+The stance lock belongs to the foot. `FootLockState` stores an anchor and normal, and the optional toe sample helps keep the toe clear as the ankle turns. Supply `Some(true)` for planted animation keys, `Some(false)` for swing or `None` for inferred contact. `preserve_swing_clearance` retains animated lift. If a foot snaps free too often, check contact timing and `unlock_radius` before increasing smoothing.
+
+## Check the platform frame
+
+When standing still on a moving elevator, the local anchor should stay fixed while its world position changes. Supply the hit's generation-tagged `CarrierId` and return its transform for that exact tick. See [moving platforms](../../tutorials/moving-platforms-foot-ik/) for a working query adapter.
