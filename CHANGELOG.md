@@ -5,6 +5,10 @@ and [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `afterpose::retarget`: Added cross-skeleton humanoid and extra-chain motion retargeting (`HumanoidBone`, `HumanoidProfile` with Mixamo/VRM/UE5/Blender auto-mapping, `RetargetRig`, `RetargetConfig`, `RetargetRuntime`, T/A-Pose reference alignment, arbitrary local bone axes, cross-handedness conversion, proportional hip-height translation modes, and optional Two-Bone IK limb goal transfer with zero hot-path heap allocations and cross-ISA bit-exact parity).
+
 ## [0.1.0]
 
 ### Added
