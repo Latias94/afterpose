@@ -301,7 +301,6 @@ struct MatcherSnapshot {
     recent_selected: Box<[u32]>,
     recent_cursor: usize,
     initialized: bool,
-    #[serde(default)]
     ended: bool,
 }
 
@@ -678,11 +677,14 @@ mod tests {
                 "{key}"
             );
         }
-        let mut incompatible = image;
+        let mut incompatible = image.clone();
         incompatible["initialized"] = serde_json::json!(true);
         incompatible["current_frame"] = serde_json::json!(99);
         let state: MatcherState = serde_json::from_value(incompatible).unwrap();
         assert!(state.validate_for(&database(), &config).is_err());
+        let mut missing_ended = image;
+        missing_ended.as_object_mut().unwrap().remove("ended");
+        assert!(serde_json::from_value::<MatcherState>(missing_ended).is_err());
     }
 
     #[test]

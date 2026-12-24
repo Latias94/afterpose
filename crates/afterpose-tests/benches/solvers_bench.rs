@@ -256,7 +256,7 @@ fn bench_fk(c: &mut Criterion) {
     group.finish();
 }
 
-#[allow(clippy::manual_is_multiple_of)] // Keep the benchmark portable to Rust 1.85.
+#[allow(clippy::manual_is_multiple_of)] // Keep the benchmark portable to Rust 1.89 MSRV.
 fn bench_inertialize(c: &mut Criterion) {
     let rig = Humanoid64::build();
     let mut pose = Pose::from_rest(&rig.skeleton);
@@ -745,7 +745,7 @@ struct CharacterAgent {
     skin: Vec<Mat4>,
 }
 
-#[allow(clippy::manual_is_multiple_of)] // Keep the benchmark portable to Rust 1.85.
+#[allow(clippy::manual_is_multiple_of)] // Keep the benchmark portable to Rust 1.89 MSRV.
 fn bench_full_pipeline_and_crowd(c: &mut Criterion) {
     let rig = Humanoid64::build();
     let foot_cfg = FootPlantingConfig {

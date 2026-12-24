@@ -24,6 +24,7 @@ afterpose = { version = "0.1.0", path = "crates/afterpose", default-features = f
 glam = { version = "0.34", default-features = false }
 libm = { version = "0.2", default-features = false }
 serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+serde_json = "1"
 bytemuck = { version = "1.25", default-features = false, features = ["derive"] }
 proptest = "1.12"
 rapier3d = { version = "0.36", default-features = false, features = ["dim3", "f32", "std"] }

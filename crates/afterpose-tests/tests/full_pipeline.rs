@@ -476,7 +476,7 @@ enum Branch {
     Replay,
 }
 
-#[allow(clippy::too_many_arguments, clippy::collapsible_if)] // Nested if keeps Rust 1.85 compatibility.
+#[allow(clippy::too_many_arguments, clippy::collapsible_if)] // Nested if keeps Rust 1.89 MSRV compatibility.
 fn step_full_frame<Q: SpatialQuery>(
     tick: usize,
     branch: Branch,

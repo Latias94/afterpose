@@ -135,7 +135,11 @@ pub fn damper_exact_quat(q: Quat, goal: Quat, halflife: f32, dt: f32) -> Quat {
 // State transition matrix for (displacement, relative velocity). One set of
 // coefficients serves every axis and every channel with the same half-life.
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
 pub(crate) struct SpringStep {
     xx: f32,
     xv: f32,

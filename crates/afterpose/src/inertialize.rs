@@ -39,7 +39,7 @@ use crate::math::{
     vec3_dot, vec3_length, vec3_lerp,
 };
 use crate::spring_damper::{SpringStep, critical_settled, decay_factors};
-use crate::{JointVelocity, Pose, Skeleton, Transform};
+use crate::{BoneId, JointVelocity, Pose, Skeleton, Transform};
 
 /// How to release the outgoing animation after a cut.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -135,10 +135,67 @@ impl fmt::Display for FastForwardError {
 }
 impl core::error::Error for FastForwardError {}
 
+/// Reasons that [`InertializerState::try_seed_current_pose`] rejected an external pose.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum SeedPoseError {
+    /// `locals.len()` did not match the skeleton bone count.
+    BoneCountMismatch {
+        /// Required number of bones.
+        expected: usize,
+        /// Length of the supplied `locals` slice.
+        actual: usize,
+    },
+    /// `velocities.len()` did not match the skeleton bone count.
+    VelocityCountMismatch {
+        /// Required number of bones.
+        expected: usize,
+        /// Length of the supplied `velocities` slice.
+        actual: usize,
+    },
+    /// A bone transform had non-finite TRS components or a non-unit rotation.
+    InvalidTransform {
+        /// First DFS bone failing validation.
+        bone: BoneId,
+    },
+    /// A bone velocity had non-finite linear or angular components.
+    InvalidVelocity {
+        /// First DFS bone failing validation.
+        bone: BoneId,
+    },
+}
+
+impl fmt::Display for SeedPoseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BoneCountMismatch { expected, actual } => {
+                write!(f, "bone count mismatch: expected {expected}, got {actual}")
+            }
+            Self::VelocityCountMismatch { expected, actual } => {
+                write!(
+                    f,
+                    "velocity count mismatch: expected {expected}, got {actual}"
+                )
+            }
+            Self::InvalidTransform { bone } => {
+                write!(f, "invalid seed transform at {bone:?}")
+            }
+            Self::InvalidVelocity { bone } => {
+                write!(f, "invalid seed velocity at {bone:?}")
+            }
+        }
+    }
+}
+impl core::error::Error for SeedPoseError {}
+
 // The angular component holds a spatial rate for samples and a Lie derivative
 // for spring offsets. Scale rates always come from local finite differences.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
 struct Channels {
     translation: Vec3,
     rotation: Vec3,
@@ -176,7 +233,11 @@ fn difference(next: Vec3, prev: Vec3, dt: f32) -> Vec3 {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
 struct Sample {
     pose: Transform,
     velocity: Channels,
@@ -207,7 +268,11 @@ impl Sample {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
 struct Offset {
     displacement: Channels,
     derivative: Channels,
@@ -342,14 +407,22 @@ impl Offset {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
 struct Clock {
     elapsed_ticks: u32,
     fixed_dt: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
 enum SpringSeed {
     Ready(Offset),
     // Keep both cut samples intact across zero-time evaluations. One interval
@@ -359,12 +432,9 @@ enum SpringSeed {
         cut_dst_t0: Transform,
         old: Offset,
         weight: f32,
-        #[cfg_attr(feature = "serde", serde(default))]
         analytic: Option<JointVelocity>,
         // Sub-epsilon samples and clock changes must not discard the cut.
-        #[cfg_attr(feature = "serde", serde(default))]
         elapsed: f32,
-        #[cfg_attr(feature = "serde", serde(default))]
         prior_decay: Option<SpringStep>,
     },
 }
@@ -399,7 +469,11 @@ impl SpringSeed {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
 struct Spring {
     seed: SpringSeed,
     start_tick: u32,
@@ -495,7 +569,11 @@ fn extrapolate(v: Vec3, halflife: Vec3, t: f32) -> (Vec3, Vec3) {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
 struct DeadBlend {
     source: Sample,
     halflives: Channels,
@@ -611,7 +689,11 @@ enum Transition {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
 struct BoneState {
     // Finite-difference origin. While a spring is pending this stays at the
     // latest clip boundary, independent of the original offset's cut_dst_t0.
@@ -898,21 +980,32 @@ impl InertializerState {
         &mut self,
         locals: &[Transform],
         velocities: Option<&[JointVelocity]>,
-    ) -> Result<(), &'static str> {
-        if locals.len() != self.bones.len() || velocities.is_some_and(|v| v.len() != locals.len()) {
-            return Err("mismatched seed length");
+    ) -> Result<(), SeedPoseError> {
+        let expected = self.bones.len();
+        if locals.len() != expected {
+            return Err(SeedPoseError::BoneCountMismatch {
+                expected,
+                actual: locals.len(),
+            });
         }
-        if locals
-            .iter()
-            .any(|t| !t.is_finite() || (quat_length_sq(t.rotation) - 1.0).abs() > 1e-4)
-        {
-            return Err("invalid seed transform");
+        if let Some(actual) = velocities.map(|v| v.len()).filter(|&n| n != expected) {
+            return Err(SeedPoseError::VelocityCountMismatch { expected, actual });
         }
-        if velocities.is_some_and(|v| {
-            v.iter()
-                .any(|v| !v.linear.is_finite() || !v.angular.is_finite())
-        }) {
-            return Err("invalid seed velocity");
+        for (i, t) in locals.iter().enumerate() {
+            if !t.is_finite() || (quat_length_sq(t.rotation) - 1.0).abs() > 1e-4 {
+                return Err(SeedPoseError::InvalidTransform {
+                    bone: BoneId(i as u16),
+                });
+            }
+        }
+        if let Some(v) = velocities {
+            for (i, rate) in v.iter().enumerate() {
+                if !rate.linear.is_finite() || !rate.angular.is_finite() {
+                    return Err(SeedPoseError::InvalidVelocity {
+                        bone: BoneId(i as u16),
+                    });
+                }
+            }
         }
         for (i, bone) in self.bones.iter_mut().enumerate() {
             let t = locals[i];
@@ -1397,7 +1490,29 @@ mod tests {
         input[1] = Transform::IDENTITY;
         let mut rates = [JointVelocity::default(); 2];
         rates[1].angular.x = f32::INFINITY;
-        assert!(state.try_seed_current_pose(&input, Some(&rates)).is_err());
+        assert_eq!(
+            state.try_seed_current_pose(&input, Some(&rates)),
+            Err(SeedPoseError::InvalidVelocity { bone: BoneId(1) })
+        );
+        assert_eq!(
+            state.try_seed_current_pose(&input[..1], None),
+            Err(SeedPoseError::BoneCountMismatch {
+                expected: 2,
+                actual: 1
+            })
+        );
+        assert_eq!(
+            state.try_seed_current_pose(&input, Some(&rates[..1])),
+            Err(SeedPoseError::VelocityCountMismatch {
+                expected: 2,
+                actual: 1
+            })
+        );
+        input[1].rotation.w = 2.0;
+        assert_eq!(
+            state.try_seed_current_pose(&input, None),
+            Err(SeedPoseError::InvalidTransform { bone: BoneId(1) })
+        );
         assert_eq!(state, before);
     }
 

@@ -702,6 +702,43 @@ mod wave0_foundation_tests {
     }
 
     #[test]
+    fn pending_spring_snapshot_requires_all_fields_and_denies_unknown_nested_fields() {
+        use afterpose::inertialize::{InertializerConfig, InertializerState, TransitionMode};
+        let mut b = SkeletonBuilder::new(CoordSystem::RH_Y_UP);
+        b.add_bone(None, Transform::IDENTITY);
+        let (skel, _) = b.build().unwrap();
+        let config = InertializerConfig::default();
+        let mut state = InertializerState::new(&skel, TransitionMode::Spring);
+        state.seed_current_pose(&[Transform::IDENTITY], None);
+        state.trigger_transition(&config, &[Transform::from_translation(Vec3::X)], None, None);
+        let value = serde_json::to_value(&state).unwrap();
+        assert_eq!(
+            serde_json::from_value::<InertializerState>(value.clone()).unwrap(),
+            state
+        );
+        let mut missing_elapsed = value.clone();
+        missing_elapsed["bones"][0]["transition"]["Spring"]["seed"]["Pending"]
+            .as_object_mut()
+            .unwrap()
+            .remove("elapsed");
+        assert!(serde_json::from_value::<InertializerState>(missing_elapsed).is_err());
+
+        let mut unknown_pending = value.clone();
+        unknown_pending["bones"][0]["transition"]["Spring"]["seed"]["Pending"]
+            .as_object_mut()
+            .unwrap()
+            .insert("extra".into(), serde_json::json!(1));
+        assert!(serde_json::from_value::<InertializerState>(unknown_pending).is_err());
+
+        let mut unknown_clock = value;
+        unknown_clock["clock"]
+            .as_object_mut()
+            .unwrap()
+            .insert("extra".into(), serde_json::json!(1));
+        assert!(serde_json::from_value::<InertializerState>(unknown_clock).is_err());
+    }
+
+    #[test]
     fn skeleton_serde_rejects_corrupted_cycle_or_length_mismatch() {
         let mut b = SkeletonBuilder::new(CoordSystem::RH_Y_UP);
         let r = b.add_bone(None, Transform::IDENTITY);
