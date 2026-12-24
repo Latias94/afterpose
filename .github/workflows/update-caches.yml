@@ -6,6 +6,10 @@ on:
         description: Discard each bucket before building from scratch
         type: boolean
         default: false
+      include_macos:
+        description: Also warm the macos-latest cache bucket
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -36,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON((github.event_name == 'workflow_dispatch' && inputs.include_macos) && '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest","windows-latest"]') }}
         bucket: [host-dev]
         include:
           - os: ubuntu-latest
@@ -133,9 +137,9 @@ jobs:
               if measure() > budget:
                   raise SystemExit('Cache exceeds 1900 MiB after pruning. Skipping upload.')
           PY
-      # The new key is saved post-job. Retain the latest fallback until a later warm run.
-      - name: Prune older versions after a successful warm build
-        if: steps.rust.outputs.cache-hit != 'true' && !inputs.force_rebuild
+      # Keep only the latest fallback generation so stale buckets do not consume quota.
+      - name: Prune older versions after a successful warm check
+        if: "!inputs.force_rebuild"
         env: *cache-env
         shell: bash
         run: *prune
