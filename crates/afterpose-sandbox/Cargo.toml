@@ -22,7 +22,7 @@ afterpose = { path = "../afterpose", features = ["std", "deterministic", "serde"
 afterpose-motion-matching = { path = "../afterpose-motion-matching", features = ["deterministic", "serde"] }
 glam = { workspace = true, features = ["std", "bytemuck"] }
 bytemuck.workspace = true
-wgpu = { version = "30.0", default-features = false, features = ["std", "wgsl"] }
+wgpu = { version = "31.0", default-features = false, features = ["std", "wgsl"] }
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 egui = { version = "0.38", default-features = false, features = ["default_fonts"] }
 egui-wgpu = { version = "0.38", default-features = false }
