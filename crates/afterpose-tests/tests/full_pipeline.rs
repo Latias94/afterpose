@@ -2,6 +2,9 @@
 
 #![forbid(unsafe_code)]
 
+#[path = "full_pipeline/retarget.rs"]
+mod retarget;
+
 use afterpose::angular_limit::{
     AngularVelocityConfig, AngularVelocityState, step_angular_velocity_limit,
 };

@@ -66,6 +66,7 @@
 //! | --- | --- | --- |
 //! | [`skeleton`] | Validate topology, remap imported indices and define axes | Both, shared |
 //! | [`pose`] | Store local TRS, cache FK and write skinning matrices | Both, per frame |
+//! | [`retarget`] | Transfer model-space motion and IK goals between rigs | 1 |
 //! | [`pipeline`] | Gather, order modifiers and finalize a frame | Both |
 //! | [`inertialize`] | Preserve motion across clip changes | 1 |
 //! | [`spatial_query`] | Supply or replay ground hits and carrier transforms | 1, input |
@@ -143,6 +144,7 @@ pub mod math;
 pub mod pipeline;
 #[doc(alias = "fk")]
 pub mod pose;
+pub mod retarget;
 pub mod skeleton;
 #[doc(alias = "raycast")]
 pub mod spatial_query;
@@ -156,6 +158,10 @@ pub mod spring_damper;
 pub use debug::{DebugSink, NoopDebugSink};
 pub use limits::{JointLimit, SwingLimit};
 pub use pose::{JointVelocity, Pose, PoseError, SolverScratch, Transform};
+pub use retarget::{
+    HumanoidBone, HumanoidProfile, RetargetConfig, RetargetError, RetargetMap, RetargetScratch,
+    retarget_pose,
+};
 pub use skeleton::{
     BoneAxis, BoneDirection, BoneId, CoordSystem, Handedness, Radians, RigValidationIssue,
     RigValidator, Skeleton, SkeletonBuilder, SkeletonError, SkeletonNames, SkeletonRemap,

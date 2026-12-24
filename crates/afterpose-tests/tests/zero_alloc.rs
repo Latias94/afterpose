@@ -824,3 +824,55 @@ fn reseeding_active_transitions_replaces_pose_and_velocity_without_allocating() 
         }
     }
 }
+
+#[test]
+fn retarget_dirty_and_clean_64_bone_frames_with_and_without_limb_ik() {
+    use afterpose::BoneId;
+    use afterpose::retarget::*;
+    let rig = Humanoid64::build();
+    let skel = &rig.skeleton;
+    let mut profile = HumanoidProfile::default();
+    profile.set(HumanoidBone::Hips, rig.pelvis);
+    let mut cfg = RetargetConfig {
+        src_profile: profile,
+        tgt_profile: profile,
+        extra_pairs: (0..skel.len())
+            .map(|i| BoneId(i as u16))
+            .filter(|&id| id != rig.pelvis)
+            .map(|id| BonePairConfig {
+                src: id,
+                tgt: id,
+                translation: TranslationRetargetMode::None,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    for with_ik in [false, true] {
+        if with_ik {
+            cfg.ik_limbs.push(RetargetLimbIk {
+                src_root: rig.l_upper_arm,
+                src_mid: rig.l_forearm,
+                src_tip: rig.l_hand,
+                tgt_root: rig.l_upper_arm,
+                tgt_mid: rig.l_forearm,
+                tgt_tip: rig.l_hand,
+                blend: 1.,
+                goal_mode: LimbGoalMode::HipsRelativeScaled,
+                soften: 0.8,
+                soften_curve: SoftenCurve::Rational,
+                pole_weight: 1.,
+            });
+        }
+        let map = RetargetMap::build(skel, skel, &cfg).unwrap();
+        let mut scratch = RetargetScratch::new(&map);
+        let mut src = Pose::from_rest(skel);
+        let mut tgt = Pose::from_rest(skel);
+        src.set_local_rotation(skel, rig.l_forearm, quat_from_axis_angle(Vec3::Y, 0.4));
+        assert_zero_allocs("retarget_pose", || {
+            retarget_pose(&map, &src, &mut tgt, &mut scratch).unwrap();
+            src.refresh_all(skel);
+            retarget_pose(&map, &src, &mut tgt, &mut scratch).unwrap();
+        });
+        assert!(tgt.models_if_synced().is_some());
+    }
+}
