@@ -37,3 +37,19 @@ assert!(pose.model_if_synced(wrist).is_some());
 ```
 
 Use a single `refresh_all` after gathering a whole clip. Switch to partial work for isolated edits. An accessory outside a refreshed range can remain dirty until `write_skin_matrices` flushes pending work. Scatter local changes to an ECS using `dirty_locals_iter` after `finalize_rotations`.
+
+## Check a sparse writeback
+
+Gather fresh DFS locals before making an isolated edit. With the same host mapping as the [integration example](../../tutorials/host-engine-integration/), only the hand needs to be scattered.
+
+```rust
+pose.reset_from_fn(root, |id| transforms[dfs_to_host[id.index()]]);
+pose.set_local_rotation(&skeleton, hand, glam::Quat::from_rotation_z(0.5));
+pose.finalize_rotations(&skeleton);
+assert!(pose.dirty_locals_iter().eq([hand]));
+for id in pose.dirty_locals_iter() {
+    transforms[dfs_to_host[id.index()]] = pose.local(id);
+}
+```
+
+`InertializerState::update` calls `mutate_locals_all`. Such whole-pose stages mark all locals dirty, including those whose values stayed the same. Refreshing FK leaves those writeback flags intact.

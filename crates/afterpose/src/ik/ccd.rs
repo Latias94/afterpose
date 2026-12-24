@@ -32,7 +32,11 @@ fn sweep(chain: &mut Chain<'_>, pose: &Pose, target: Vec3) {
     let tip = chain.work.lengths.len();
     let initial_error = norm(chain.work.positions[tip] - target);
     let mut scaled_parent = false;
-    let seed = tip > 1 && straight_interior(chain, target);
+    let seed = if tip > 1 && straight_interior(chain, target) {
+        chain.bend_pair(true)
+    } else {
+        None
+    };
     // Cache each pivot-to-goal vector in that pivot's parent frame. The
     // reverse scan folds the effector up the same hierarchy, so its offset
     // is already in that frame, even with nested non-uniform scales.
@@ -68,8 +72,8 @@ fn sweep(chain: &mut Chain<'_>, pose: &Pose, target: Vec3) {
         let current = chain.work.rotations[i];
         let scaled = local.scale * effector;
         let from = quat_mul_vec3(current, scaled);
-        let delta = if seed && i == tip - 1 {
-            quat_from_axis_angle(chain.bend_axis(i), 0.25)
+        let delta = if let Some((_, _, axis)) = seed.filter(|&(_, pivot, _)| pivot == i) {
+            quat_from_axis_angle(axis, 0.25)
         } else {
             arc(from, chain.work.positions[i], Vec3::X)
         };

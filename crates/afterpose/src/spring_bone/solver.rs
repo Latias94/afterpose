@@ -229,8 +229,7 @@ impl TryFrom<StateData> for SpringRigState {
         {
             return Err("inconsistent spring snapshot layout");
         }
-        if !l.fixed_dt.is_finite()
-            || l.fixed_dt <= EPS
+        if !valid_fixed_dt(l.fixed_dt)
             || !(0.0..l.fixed_dt).contains(&data.accumulator)
             || !data.sim_time.is_finite()
             || data.sim_time != tick_time(data.sim_ticks, l.fixed_dt)
@@ -240,7 +239,7 @@ impl TryFrom<StateData> for SpringRigState {
             || data
                 .prev_locals
                 .iter()
-                .any(|t| t.validate_finite_unit().is_none())
+                .any(|t| !valid_local(*t) || t._pad0 != 0.0 || t._pad1 != 0.0)
             || data.nodes.iter().any(|n| {
                 !n.finite()
                     || (n.solved_direction != Vec3::ZERO
@@ -265,6 +264,10 @@ impl TryFrom<StateData> for SpringRigState {
             scratch,
         })
     }
+}
+
+fn valid_local(t: Transform) -> bool {
+    t.is_finite() && abs(quat_length_sq(t.rotation) - 1.0) <= 1e-4
 }
 
 fn tick_time(ticks: u64, dt: f32) -> f32 {
@@ -440,13 +443,12 @@ impl SpringRigState {
             return;
         }
         let blend = clamp(blend, 0.0, 1.0);
-        let root_shift = frame_shift(pred_pose.root(), corrected_pose.root());
-        if !root_shift.is_finite() {
+        let Some(root_shift) = frame_shift(pred_pose.root(), corrected_pose.root()) else {
             // The displacement is unrepresentable. Reseed on the next display
             // visit without consuming the outstanding fraction or advancing time.
             self.discard_samples();
             return;
-        }
+        };
         let mut nodes = &mut self.nodes[..];
         for (chain, fixed_frame) in config.chains().iter().zip(&mut self.prev_center_models) {
             let (states, rest) = nodes.split_at_mut(chain.nodes.len());
@@ -458,15 +460,15 @@ impl SpringRigState {
                     read_model(skeleton, pred_pose, bone, &mut self.scratch.ancestors),
                     read_model(skeleton, corrected_pose, bone, &mut self.scratch.ancestors),
                 ),
-                _ => root_shift,
+                _ => Some(root_shift),
             };
             for node in &mut *states {
                 node.solved_direction = Vec3::ZERO;
             }
-            if !shift.is_finite() {
+            let Some(shift) = shift else {
                 self.discard_samples();
                 return;
-            }
+            };
             if shift == Affine3A::IDENTITY {
                 continue;
             }
@@ -483,7 +485,11 @@ impl SpringRigState {
             } else if blend == 1.0 {
                 Affine3A::IDENTITY
             } else {
-                inverse(new) * delta * old
+                let Some(inv) = try_invert_affine(new) else {
+                    self.discard_samples();
+                    return;
+                };
+                inv * delta * old
             };
             if !new.is_finite() || !rebase.is_finite() {
                 self.discard_samples();
@@ -522,12 +528,13 @@ impl SpringRigState {
             if pred == corrected {
                 continue;
             }
-            if !pred.is_finite() || !corrected.is_finite() {
+            if !valid_local(pred) || !valid_local(corrected) {
                 self.discard_samples();
                 return;
             }
             if tick == pred {
-                self.prev_locals[b.index()] = corrected;
+                self.prev_locals[b.index()] =
+                    Transform::new(corrected.translation, corrected.rotation, corrected.scale);
                 continue;
             }
             let next = tick.translation + (corrected.translation - pred.translation);
@@ -570,12 +577,14 @@ impl SpringRigState {
     }
 }
 
-fn frame_shift(old: Affine3A, new: Affine3A) -> Affine3A {
+fn frame_shift(old: Affine3A, new: Affine3A) -> Option<Affine3A> {
+    let inv = try_invert_affine(old)?;
     if old == new {
-        Affine3A::IDENTITY
-    } else {
-        new * inverse(old)
+        return Some(Affine3A::IDENTITY);
     }
+    try_invert_affine(new)?;
+    let shift = new * inv;
+    shift.is_finite().then_some(shift)
 }
 
 // Match Pose::refresh_all's multiplication order, even when only a suffix is dirty.
@@ -594,10 +603,6 @@ fn read_model(skeleton: &Skeleton, pose: &Pose, bone: BoneId, path: &mut Vec<Bon
         model *= pose.local(b).to_affine3a();
     }
     model
-}
-
-fn inverse(m: Affine3A) -> Affine3A {
-    try_invert_affine(m).unwrap_or(Affine3A::IDENTITY)
 }
 
 // Preserve the root's residual stretch/shear while interpolating its proper rotation.
@@ -866,11 +871,11 @@ struct Frame {
 }
 
 impl Frame {
-    fn new(frame: Affine3A) -> Self {
-        Self {
+    fn new(frame: Affine3A) -> Option<Self> {
+        Some(Self {
             frame,
-            to_sim: inverse(frame),
-        }
+            to_sim: try_invert_affine(frame)?,
+        })
     }
 }
 
@@ -940,11 +945,11 @@ impl FrameCache {
         self.resolved.clear();
     }
 
-    fn get(&mut self, slot: usize, sample: &Sample<'_>, space: SimSpace) -> Frame {
+    fn get(&mut self, slot: usize, sample: &Sample<'_>, space: SimSpace) -> Option<Frame> {
         if slot == self.entries.len() {
-            self.entries.push(Frame::new(sample.frame(space)));
+            self.entries.push(Frame::new(sample.frame(space))?);
         }
-        self.entries[slot]
+        Some(self.entries[slot])
     }
 
     fn select(
@@ -966,7 +971,9 @@ impl FrameCache {
                 let c = &config.colliders()[i];
                 CachedCollider::new(c.resolve(to_sim * models[c.bone.index()]))
             });
-            out.push(*shape);
+            if shape.collider.shape.valid() {
+                out.push(*shape);
+            }
         };
         if let Some(indices) = &config.chains()[chain_index].collider_indices {
             for &i in indices {
@@ -1114,10 +1121,9 @@ fn project(
             if let Some(p) = node.parent_node {
                 let parent = segments[p].solved;
                 segments[i].set_parent(parent);
-                // The solved parent changes both the joint and the limit frame.
-                // Reproject before lock resolves contacts and caches the direction.
-                states[i].curr_pos = segments[i].clamp_limit(states[i].curr_pos, node, skeleton);
             }
+            // Distance projection can move roots too. Use the solved parent frame.
+            states[i].curr_pos = segments[i].clamp_limit(states[i].curr_pos, node, skeleton);
             states[i].curr_pos = segments[i].lock(states[i].curr_pos, node, colliders);
         }
     }
@@ -1142,7 +1148,7 @@ impl Motion {
         old: Affine3A,
         current: Frame,
         max_turn: Option<f32>,
-    ) -> Self {
+    ) -> Option<Self> {
         let world = space == SimSpace::World;
         let ride_center = matches!(
             space,
@@ -1164,7 +1170,7 @@ impl Motion {
         let rotation = if ride_center || a.matrix3 == b.matrix3 {
             Quat::IDENTITY
         } else {
-            extract_rotation_or_identity(b.matrix3 * inverse(a).matrix3)
+            extract_rotation_or_identity(b.matrix3 * try_invert_mat3a(a.matrix3)?)
         };
         let delta = Vec3::from(b.translation - a.translation);
         let translation = match space {
@@ -1179,7 +1185,7 @@ impl Motion {
             SimSpace::CenterBone { .. } => -mat3a_mul_vec3(inv_new, delta),
         };
         let stationary = ride_center || a.matrix3 == b.matrix3;
-        Self {
+        Some(Self {
             old_linear: if stationary || world {
                 Mat3A::IDENTITY
             } else {
@@ -1190,7 +1196,7 @@ impl Motion {
             clamped: limited(rotation, max_turn),
             translation,
             world_pivot: world.then(|| old_root.translation.into()),
-        }
+        })
     }
 
     fn apply(&self, node: &SpringNodeConfig, state: &SpringNodeState) -> (Vec3, Vec3) {
@@ -1275,19 +1281,23 @@ impl Tick<'_> {
         let sample = &self.sample;
         let chain = &self.config.chains()[chain_index];
         let plan = &self.config.plans[chain_index];
-        let current = frames.get(plan.frame, sample, chain.sim_space);
+        let Some(current) = frames.get(plan.frame, sample, chain.sim_space) else {
+            return false;
+        };
         let to_sim = current.to_sim;
         let sub = *self.config.substep();
         let dt = sub.fixed_dt;
         let max_turn = sub.max_angular_speed.map(|w| w * dt);
-        let motion = Motion::new(
+        let Some(motion) = Motion::new(
             chain.sim_space,
             self.old_root,
             sample.root,
             *center,
             current,
             max_turn,
-        );
+        ) else {
+            return false;
+        };
         *center = current.frame;
         segments.clear();
         for (i, node) in chain.nodes.iter().enumerate() {
@@ -1418,14 +1428,14 @@ impl SpringRigState {
             let base = skeleton
                 .parent(bone)
                 .map_or(root, |p| scratch.models[p.index()]);
-            if !next.is_finite() {
+            if !valid_local(next) {
                 return false;
             }
             let model = base * next.to_affine3a();
             if !model.is_finite() {
                 return false;
             }
-            *local = next;
+            *local = Transform::new(next.translation, next.rotation, next.scale);
             scratch.models[i] = model;
         }
         scratch.frames.clear();
@@ -1516,7 +1526,14 @@ impl SpringRigState {
         };
         // Frame slots are assigned in build order, independently of DFS writeback.
         for (plan, chain) in config.plans.iter().zip(config.chains()) {
-            scratch.frames.get(plan.frame, &sample, chain.sim_space);
+            if scratch
+                .frames
+                .get(plan.frame, &sample, chain.sim_space)
+                .is_none()
+            {
+                self.discard_samples();
+                return;
+            }
         }
         for tree in &config.writeback {
             let index = tree.chain;
@@ -1697,20 +1714,36 @@ pub fn step_spring_bones_for_frame(
         }
     }
     let sub = *config.substep();
-    let elapsed = state.accumulator + dt;
-    let ticks = elapsed / sub.fixed_dt;
-    let mut whole = floor(ticks);
-    // Round up only within the precision of the elapsed frame duration.
-    if whole + 1.0 - ticks <= (ticks * f32::EPSILON).min(0.001) {
-        whole += 1.0;
-    }
-    let steps = (whole as u32).min(sub.max_substeps);
-    // Drop only excess whole steps. Preserve phase across a capped display frame.
-    let remainder = (ticks - whole) * sub.fixed_dt;
-    state.accumulator = if (0.0..sub.fixed_dt).contains(&remainder) {
-        remainder
+    let steps = if f64::from(dt) >= (1u64 << 24) as f64 * f64::from(sub.fixed_dt) {
+        // Past the last consecutive f32 integer, reduce before adding phase.
+        // The quotient can exceed f32::MAX even for a finite display step.
+        let fixed = f64::from(sub.fixed_dt);
+        let phase = f64::from(dt) % fixed + f64::from(state.accumulator);
+        let remainder = (phase % fixed) as f32;
+        state.accumulator = if remainder < sub.fixed_dt {
+            remainder
+        } else {
+            0.0
+        };
+        let count = (f64::from(dt) / fixed) as u32;
+        count
+            .saturating_add(u32::from(phase >= fixed))
+            .min(sub.max_substeps)
     } else {
-        0.0
+        let elapsed = state.accumulator + dt;
+        let ticks = elapsed / sub.fixed_dt;
+        let mut whole = floor(ticks);
+        // Round up only within the precision of the elapsed frame duration.
+        if whole + 1.0 - ticks <= (ticks * f32::EPSILON).min(0.001) {
+            whole += 1.0;
+        }
+        let remainder = (ticks - whole) * sub.fixed_dt;
+        state.accumulator = if (0.0..sub.fixed_dt).contains(&remainder) {
+            remainder
+        } else {
+            0.0
+        };
+        (whole as u32).min(sub.max_substeps)
     };
     for remaining in (1..=steps).rev() {
         let fraction = sub.fixed_dt / (remaining as f32 * sub.fixed_dt + state.accumulator);
@@ -1820,6 +1853,120 @@ mod tests {
             assert!(!c.excludes(p, 0.0));
         }
         assert_ne!(c.resolve_point(tail, 0.0, Vec3::Y), tail);
+    }
+
+    #[test]
+    fn distance_projection_cannot_move_a_root_outside_its_cone() {
+        let sk = simple();
+        let mut c = chain();
+        c.nodes[0].limit = JointLimit::Cone {
+            max_angle: Radians::ZERO,
+            local_frame: Quat::IDENTITY,
+        };
+        c.nodes.push(SpringNodeConfig::new(LEG, None, Vec3::X));
+        c.constraints.push(XpbdDistanceConstraintConfig {
+            node_a: 0,
+            node_b: 1,
+            rest_length: 0.5,
+            compliance: 0.,
+        });
+        let cfg = rig(&sk, c);
+        let mut state = SpringRigState::new(&cfg);
+        step(
+            &sk,
+            &cfg,
+            &mut state,
+            &mut Pose::from_rest(&sk),
+            DT,
+            Vec3::ZERO,
+        );
+        close(state.nodes[0].curr_pos, Vec3::Y);
+        close(state.nodes[0].solved_direction, Vec3::Y);
+    }
+
+    #[test]
+    fn singular_reference_skips_then_reseeds_simulation_and_rollback() {
+        let sk = simple();
+        let mut c = chain();
+        c.sim_space = root_space();
+        let cfg = rig(&sk, c);
+        let mut state = SpringRigState::new(&cfg);
+        let mut singular = Pose::from_rest(&sk);
+        singular.set_root(Affine3A::from_scale(Vec3::new(1., 0., 1.)));
+        let before = singular.locals().to_vec();
+        step_spring_bones(
+            &sk,
+            &mut singular,
+            &cfg,
+            &mut state,
+            &ExternalForceInput::default(),
+            DT,
+            &mut NoopDebugSink,
+        );
+        assert!(!state.initialized);
+        assert_eq!(state.sim_ticks, 0);
+        assert_eq!(singular.locals(), before);
+        let mut valid = Pose::from_rest(&sk);
+        step(&sk, &cfg, &mut state, &mut valid, DT, Vec3::ZERO);
+        assert!(state.initialized);
+        state.compensate_rollback_shift(&sk, &cfg, &singular, &valid, 1.);
+        assert!(!state.initialized);
+        assert_eq!(state.sim_ticks, 1);
+        assert!(frame_shift(valid.root(), singular.root()).is_none());
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn snapshot_checks_stored_local_norm_padding_and_tick_bound() {
+        let state = SpringRigState::new(&rig(&simple(), chain()));
+        let snapshot = || StateData {
+            sim_ticks: 0,
+            sim_time: 0.,
+            accumulator: 0.,
+            last_display_frame_id: None,
+            prev_root: state.prev_root,
+            prev_frame_root: state.prev_frame_root,
+            prev_center_models: state.prev_center_models.clone(),
+            nodes: state.nodes.clone(),
+            initialized: false,
+            prev_locals: state.prev_locals.clone(),
+            layout: state.layout,
+        };
+        assert!(SpringRigState::try_from(snapshot()).is_ok());
+        for invalid in 0..4 {
+            let mut s = snapshot();
+            match invalid {
+                0 => s.prev_locals[0].rotation.w = 2.,
+                1 => s.prev_locals[0]._pad0 = f32::NAN,
+                2 => s.prev_locals[0]._pad1 = 1.,
+                _ => s.layout.fixed_dt = f32::MAX,
+            }
+            assert!(SpringRigState::try_from(s).is_err());
+        }
+    }
+
+    #[test]
+    fn clock_keeps_finite_phase_and_capped_steps_at_extremes() {
+        let max_dt = f32::MAX / (u64::MAX as f32);
+        assert!(valid_fixed_dt(max_dt));
+        assert!((max_dt * max_dt).is_finite());
+        assert!(tick_time(u64::MAX, max_dt).is_finite());
+        let sk = simple();
+        let cfg = rig(&sk, chain());
+        let mut state = SpringRigState::new(&cfg);
+        state.accumulator = 0.25 * DT;
+        let phase = ((f64::from(f32::MAX) % f64::from(DT) + f64::from(state.accumulator))
+            % f64::from(DT)) as f32;
+        step(
+            &sk,
+            &cfg,
+            &mut state,
+            &mut Pose::from_rest(&sk),
+            f32::MAX,
+            Vec3::ZERO,
+        );
+        assert_eq!(state.sim_ticks, u64::from(cfg.substep().max_substeps));
+        assert_eq!(state.accumulator, phase);
     }
 
     #[test]
@@ -2245,7 +2392,11 @@ mod tests {
             close(second, state.nodes[1].curr_pos);
             let m = p.model_if_synced(HAIR).unwrap();
             assert!(
-                abs(vec3_length(mat3a_mul_vec3(inverse(m).matrix3, second - first)) - 1.0) < 1e-4
+                abs(vec3_length(mat3a_mul_vec3(
+                    try_invert_affine(m).unwrap().matrix3,
+                    second - first
+                )) - 1.0)
+                    < 1e-4
             );
         }
     }
@@ -2285,7 +2436,7 @@ mod tests {
             }
             let tip = step(&sk, &cfg, &mut state, &mut p, DT, Vec3::X * 50.0);
             let head = p.model_if_synced(HEAD).unwrap();
-            let local = inverse(head).transform_point3(tip);
+            let local = try_invert_affine(head).unwrap().transform_point3(tip);
             assert!(abs(vec3_length(local) - 1.0) < 1e-4);
             assert!(vec3_length(local - Vec3::X * 0.55) >= 0.65 - 1e-3);
             assert!(local.y > 0.0);
@@ -2368,7 +2519,7 @@ mod tests {
             new.set_local_rotation(&sk, HEAD, quat_from_axis_angle(Vec3::X, 1.0));
             s.compensate_rollback_shift(&sk, &cfg, &old, &new, 1.0);
             let delta = if space == SimSpace::World {
-                new.root() * inverse(old.root())
+                new.root() * try_invert_affine(old.root()).unwrap()
             } else {
                 Affine3A::IDENTITY
             };
@@ -2746,7 +2897,8 @@ mod tests {
                 let mut old = mirror;
                 old.matrix3.y_axis.x = shear;
                 let new = turn * old;
-                let motion = Motion::new(space, old, new, old, Frame::new(new), Some(0.2));
+                let motion =
+                    Motion::new(space, old, new, old, Frame::new(new).unwrap(), Some(0.2)).unwrap();
                 let node = SpringNodeConfig::new(HAIR, None, Vec3::Y);
                 let input = SpringNodeState {
                     curr_pos: Vec3::Y,

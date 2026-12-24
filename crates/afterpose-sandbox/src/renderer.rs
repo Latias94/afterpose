@@ -33,6 +33,17 @@ pub struct Geometry {
     lines: Vec<LineVertex>,
 }
 
+// One ball (10 latitude bands, 16 quads each) and at most one octahedral
+// bone per joint. Include the ground quad and any other scene meshes.
+fn shaded_bytes(joints: usize, other_vertices: usize) -> u64 {
+    const PER_JOINT: u64 = 10 * 16 * 6 + 8 * 3;
+    (joints as u64)
+        .saturating_mul(PER_JOINT)
+        .saturating_add(other_vertices as u64)
+        .saturating_add(6)
+        .saturating_mul(size_of::<MeshVertex>() as u64)
+}
+
 fn basis(n: Vec3) -> (Vec3, Vec3) {
     let u = vec3_normalize(n.cross(if n.y.abs() < 0.9 { Vec3::Y } else { Vec3::Z }));
     (u, n.cross(u))
@@ -42,6 +53,18 @@ fn radial(u: Vec3, v: Vec3, t: f32) -> Vec3 {
     u * c + v * s
 }
 impl Geometry {
+    pub fn shading_fits(joints: usize, debug: &Self, environment: &Self, limit: u64) -> bool {
+        shaded_bytes(joints, debug.mesh.len() + environment.mesh.len()) <= limit
+    }
+    #[cfg(test)]
+    pub fn line_segments(&self, color: Color) -> impl Iterator<Item = (Vec3, Vec3)> + '_ {
+        self.lines
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .filter(move |pair| pair[0].color == color)
+            .map(|pair| (pair[0].pos.into(), pair[1].pos.into()))
+    }
     pub fn clear(&mut self) {
         self.mesh.clear();
         self.lines.clear();
@@ -311,7 +334,10 @@ impl Stream {
             return;
         }
         if self.buffer.size() < data.len() as u64 {
-            *self = Self::new(d, data.len().next_power_of_two() as u64);
+            let capacity = (data.len() as u64)
+                .next_power_of_two()
+                .min(d.limits().max_buffer_size);
+            *self = Self::new(d, capacity);
         }
         q.write_buffer(&self.buffer, 0, data);
     }
@@ -545,7 +571,9 @@ impl SandboxRenderer {
             Vec3::ZERO,
             SILVER,
         );
-        studio.scene.draw(&mut self.scene, &studio.layers);
+        studio
+            .scene
+            .draw(&mut self.scene, &studio.layers, d.limits().max_buffer_size);
         self.vertices[0].upload(d, q, bytemuck::cast_slice(&self.scene.mesh));
         self.vertices[1].upload(d, q, bytemuck::cast_slice(&self.scene.lines));
         let mut encoder = d.create_command_encoder(&Default::default());
@@ -622,5 +650,53 @@ impl SandboxRenderer {
             self.overlay.free_texture(&id);
         }
         output.platform_output
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn oversized_import_draws_only_lines_and_explains_why() {
+        use crate::scenes::{Kind, Scene};
+        let mut builder = afterpose::SkeletonBuilder::new(crate::rig::COORD);
+        let root = builder.add_bone(None, afterpose::Transform::IDENTITY);
+        for _ in 1..7000 {
+            builder.add_bone(Some(root), afterpose::Transform::from_translation(Vec3::Y));
+        }
+        let limit = 256 << 20;
+        let mut studio = Studio::new(Kind::Arm, limit);
+        studio.select(Scene::imported(Rig::new(builder.build().unwrap().0)));
+        let mut geometry = Geometry::default();
+        studio.scene.draw(&mut geometry, &studio.layers, limit);
+        assert!(geometry.mesh.is_empty());
+        assert_eq!(geometry.lines.len(), 6999 * 2);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1440., 900.),
+            )),
+            ..Default::default()
+        };
+        let output = crate::ui::context().run_ui(input, |ui| studio.show(ui));
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
+            egui::Shape::Text(text) if text.galley.text().contains("Wireframe only"))));
+        output.drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn shading_budget_covers_tessellation_and_falls_back_before_allocation() {
+        let mut geometry = Geometry::default();
+        geometry.ball(Vec3::X, 0.1, CYAN);
+        geometry.bone(Vec3::ZERO, Vec3::X, SILVER);
+        let bytes = (geometry.mesh.len() + 6) as u64 * size_of::<MeshVertex>() as u64;
+        assert_eq!(shaded_bytes(1, 0), bytes);
+        let empty = Geometry::default();
+        assert!(Geometry::shading_fits(1, &empty, &empty, bytes));
+        assert!(!Geometry::shading_fits(1, &geometry, &empty, bytes));
+        assert!(!Geometry::shading_fits(7000, &empty, &empty, 256 << 20));
+        assert!(Geometry::shading_fits(7000, &empty, &empty, 512 << 20));
     }
 }

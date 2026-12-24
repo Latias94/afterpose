@@ -23,9 +23,9 @@
 //! assert_eq!(heading, [0.0, 1.0]);
 //! ```
 
-use crate::finite_f32;
 #[cfg(feature = "serde")]
 use crate::{MotionError, schema::nonnegative};
+use crate::{finite_f32, schema::flush_subnormal};
 use afterpose::{
     CoordSystem,
     math::{
@@ -296,6 +296,7 @@ impl TrajectoryPredictorState {
         goal_facing: Quat,
         dt: f32,
     ) {
+        let dt = flush_subnormal(dt);
         if dt <= 0.0
             || !dt.is_finite()
             || !goal_velocity.is_finite()
@@ -305,7 +306,7 @@ impl TrajectoryPredictorState {
         {
             return;
         }
-        self.integrate_velocity(goal_velocity, config.position_halflife, dt);
+        self.integrate_velocity(goal_velocity, flush_subnormal(config.position_halflife), dt);
         let goal = canonical(quat_normalize(goal_facing));
         // A caller can also set the public facing and velocity directly.
         let mut branch = self
@@ -316,7 +317,7 @@ impl TrajectoryPredictorState {
             (branch.error, branch.rate) = decay_spring_damper_exact_quat_lie(
                 branch.error,
                 branch.rate,
-                config.rotation_halflife,
+                flush_subnormal(config.rotation_halflife),
                 dt,
             );
             if let Some((facing, omega)) = branch.sample() {
@@ -437,6 +438,24 @@ mod tests {
             rotation_halflife: 0.19,
             horizons_sec: Box::new([0.75, 0.0, 0.125]),
         }
+    }
+
+    #[test]
+    fn subnormal_steps_and_half_lives_match_zero() {
+        let tiny = f32::from_bits(0x007f_ffff);
+        let goal = quat_from_axis_angle(Vec3::X, 0.7);
+        let mut a = TrajectoryPredictorState::default();
+        let mut b = a;
+        a.advance(&config(), Vec3::X * 1e30, goal, tiny);
+        assert_eq!(a, b);
+        let mut cfg = config();
+        cfg.position_halflife = tiny;
+        cfg.rotation_halflife = tiny;
+        a.advance(&cfg, Vec3::X, goal, f32::MIN_POSITIVE);
+        cfg.position_halflife = 0.;
+        cfg.rotation_halflife = 0.;
+        b.advance(&cfg, Vec3::X, goal, f32::MIN_POSITIVE);
+        assert_eq!(a, b);
     }
 
     #[test]

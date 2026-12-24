@@ -22,6 +22,7 @@ afterpose-motion-matching = { path = "../afterpose-motion-matching", default-fea
 glam.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 afterpose-rapier3d = { path = "../afterpose-rapier3d" }
 rapier3d.workspace = true
 bytemuck.workspace = true

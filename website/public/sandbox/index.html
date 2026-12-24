@@ -12,7 +12,7 @@
     a:hover, a:focus-visible { border-color:#22d3ee; color:white }
     @media (max-width:500px) { a { left:auto; right:1rem; bottom:3.5rem } }
     section { position:fixed; z-index:2; left:50%; top:50%; transform:translate(-50%,-50%); width:min(88vw,30rem); max-height:90dvh; overflow:auto; overflow-wrap:anywhere; text-align:center; background:#10141e; border:1px solid #283345; padding:1.5rem; box-sizing:border-box; border-radius:1rem }
-    section + a { left:auto; right:.5rem; bottom:.5rem }
+    section:not([hidden]) + a { left:auto; right:.5rem; bottom:.5rem }
     section::before { content:''; display:block; margin:0 auto 1rem; width:1.5rem; height:1.5rem; border:.15rem solid #234353; border-top-color:#22d3ee; border-radius:50%; animation:spin .8s linear infinite }
     section.error::before { display:none }
     code { display:block; margin-top:.8rem; color:#67e8f9; overflow-wrap:anywhere }
@@ -28,6 +28,7 @@
     const status = document.querySelector('section');
     const canvas = document.querySelector('canvas');
     function fail(message) {
+      status.hidden = false;
       status.setAttribute('role', 'alert');
       status.className = 'error';
       status.textContent = message;
@@ -39,6 +40,28 @@
       if (!gl) return false;
       gl.getExtension('WEBGL_lose_context')?.loseContext();
       return true;
+    }
+    function watchPresentation(canvas, status, fail) {
+      let timeout;
+      const observer = new MutationObserver(() => {
+        const error = canvas.getAttribute('data-error');
+        if (error) {
+          clearTimeout(timeout);
+          observer.disconnect();
+          fail(error);
+        } else if (canvas.getAttribute('data-ready') === 'true') {
+          clearTimeout(timeout);
+          status.hidden = true;
+          canvas.focus();
+        }
+      });
+      observer.observe(canvas, { attributes: true, attributeFilter: ['data-ready', 'data-error'] });
+      // A late first frame can still recover. Keep listening for runtime errors too.
+      return () => {
+        if (!status.hidden && !canvas.hasAttribute('data-error')) {
+          timeout = setTimeout(() => fail('Still waiting for the first frame. Check hardware acceleration or reload the page.'), 20000);
+        }
+      };
     }
     async function start() {
       if (!await supportsGraphics()) return fail(gpuError);
@@ -55,31 +78,13 @@
       }
 
       status.textContent = 'Initializing WebAssembly…';
-      let timeout;
-      // wgpu sizes the drawing buffer when it configures the presentation surface.
-      const observer = new MutationObserver(() => {
-        observer.disconnect();
-        clearTimeout(timeout);
-        const errorText = canvas.getAttribute('data-error');
-        if (errorText) return fail(errorText);
-        status.remove();
-        canvas.focus();
-      });
-      observer.observe(canvas, { attributes: true, attributeFilter: ['width', 'height', 'data-error'] });
+      const startTimeout = watchPresentation(canvas, status, fail);
       try {
         await init();
+        startTimeout();
       } catch (error) {
-        observer.disconnect();
         console.error(error);
         fail('WebAssembly failed to start. Reload the page or try a browser with WebAssembly support.');
-        return;
-      }
-      // Start the GPU timeout only after the bundle has finished downloading.
-      if (status.isConnected && !canvas.hasAttribute('data-error')) {
-        timeout = setTimeout(() => {
-          observer.disconnect();
-          fail(gpuError);
-        }, 20000);
       }
     }
     await start();

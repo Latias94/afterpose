@@ -22,16 +22,60 @@
       outline: none;
       touch-action: none;
     }
+    section {
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      padding: 1rem;
+      background: #12161e;
+      border-radius: 0.5rem;
+    }
   </style>
 </head>
 <body>
   <canvas id="afterpose-canvas" tabindex="0" aria-label="Pose sandbox, keys 1 to 7 select a scene, Space pauses and R resets the view"></canvas>
+  <section role="status">Loading the 3D sandbox…</section>
   <script type="module">
-    import init from "./pkg/afterpose_sandbox.js";
-    const canvas = document.getElementById("afterpose-canvas");
-    canvas.addEventListener("contextmenu", event => event.preventDefault());
-    await init();
-    canvas.focus();
+    const canvas = document.getElementById('afterpose-canvas');
+    canvas.addEventListener('contextmenu', event => event.preventDefault());
+    const status = document.querySelector('section');
+    function fail(message) {
+      status.hidden = false;
+      status.setAttribute('role', 'alert');
+      status.textContent = message;
+    }
+    function watchPresentation(canvas, status, fail) {
+      let timeout;
+      const observer = new MutationObserver(() => {
+        const error = canvas.getAttribute('data-error');
+        if (error) {
+          clearTimeout(timeout);
+          observer.disconnect();
+          fail(error);
+        } else if (canvas.getAttribute('data-ready') === 'true') {
+          clearTimeout(timeout);
+          status.hidden = true;
+          canvas.focus();
+        }
+      });
+      observer.observe(canvas, { attributes: true, attributeFilter: ['data-ready', 'data-error'] });
+      // A late first frame can still recover. Keep listening for runtime errors too.
+      return () => {
+        if (!status.hidden && !canvas.hasAttribute('data-error')) {
+          timeout = setTimeout(() => fail('Still waiting for the first frame. Check hardware acceleration or reload the page.'), 20000);
+        }
+      };
+    }
+    try {
+      const { default: init } = await import('./pkg/afterpose_sandbox.js');
+      const startTimeout = watchPresentation(canvas, status, fail);
+      await init();
+      startTimeout();
+    } catch (error) {
+      console.error(error);
+      fail('WebAssembly failed to start. Check the sandbox bundle and reload the page.');
+    }
   </script>
 </body>
 </html>

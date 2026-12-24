@@ -179,6 +179,7 @@ impl ColliderShape {
 
 impl SpringColliderConfig {
     /// Resolve once per substep using `world_to_sim * bone_model`.
+    /// A plane with an unusable transform is disabled with a zero normal.
     pub fn resolve(&self, bone_to_sim: Affine3A) -> ResolvedCollider {
         self.shape.resolve(bone_to_sim)
     }
@@ -225,11 +226,18 @@ impl ColliderShape {
                 }
             }
             HalfSpacePlane { offset, normal } => {
-                let n = try_invert_mat3a(m)
-                    .map_or(normal, |inv| mat3a_mul_vec3(inv.transpose(), normal));
+                let n = vec3_normalize_checked(normal).and_then(|unit| {
+                    let inverse = try_invert_mat3a(m)?;
+                    let n = mat3a_mul_vec3(inverse.transpose(), unit);
+                    let scale = n.abs().max_element();
+                    if !scale.is_normal() {
+                        return None;
+                    }
+                    vec3_normalize_checked(n / scale)
+                });
                 HalfSpacePlane {
                     offset: point(offset),
-                    normal: vec3_normalize_or(n, Vec3::Y),
+                    normal: n.unwrap_or(Vec3::ZERO),
                 }
             }
             Obb {
@@ -373,6 +381,7 @@ fn tapered_contact(p: Vec3, a: Vec3, b: Vec3, r0: f32, r1: f32, fallback: Vec3) 
 }
 
 fn box_contact(p: Vec3, ext: Vec3, hit: f32) -> Vec3 {
+    let p = vec3_deadzone(p, f32::MIN_POSITIVE);
     let nearest = p.max(-ext).min(ext);
     let d = p - nearest;
     let len = distance(d);
@@ -836,6 +845,40 @@ mod tests {
         let corner = Vec3::new(3.0, 1.0, 2.0);
         let p = c.resolve_point(corner + Vec3::splat(0.02), 0.5, Vec3::X);
         assert!(abs(vec3_length(p - corner) - 0.5) < 1e-5);
+    }
+
+    #[test]
+    fn tiny_negative_box_coordinate_uses_the_zero_face_tie_break() {
+        let p = Vec3::new(-f32::from_bits(1), 0., 0.);
+        assert_eq!(box_contact(p, Vec3::ONE, 0.), Vec3::X);
+        assert_eq!(box_contact(-Vec3::X * 1e-30, Vec3::ONE, 0.), -Vec3::X);
+    }
+
+    #[test]
+    fn plane_normal_survives_extreme_scale_and_rejects_singular_frames() {
+        for (size, scale) in [(1., 1e20), (1e30, 1e-20)] {
+            let c = resolve(
+                HalfSpacePlane {
+                    offset: Vec3::ZERO,
+                    normal: Vec3::X * size,
+                },
+                Affine3A::from_scale(Vec3::splat(scale)),
+            );
+            assert_eq!(c.resolve_point(-Vec3::X, 0., Vec3::Y), Vec3::ZERO);
+        }
+        let shape = HalfSpacePlane {
+            offset: Vec3::ZERO,
+            normal: Vec3::X,
+        };
+        let ext = ExternalSpringCollider {
+            shape,
+            world_transform: Affine3A::ZERO,
+        };
+        assert!(ext.resolve(None).is_none());
+        assert_eq!(
+            resolve(shape, Affine3A::ZERO).resolve_point(-Vec3::X, 1., Vec3::Y),
+            -Vec3::X
+        );
     }
 
     #[test]

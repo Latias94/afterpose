@@ -40,7 +40,6 @@ dependencies = [
  "bytemuck",
  "glam 0.34.4",
  "libm",
- "proptest",
  "serde",
 ]
 
@@ -99,6 +98,7 @@ dependencies = [
  "bytemuck",
  "criterion",
  "glam 0.34.4",
+ "proptest",
  "rapier3d",
  "serde_json",
 ]

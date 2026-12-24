@@ -301,8 +301,12 @@ fn all_core_solvers_perform_zero_heap_allocations_on_hot_path() {
         traj_state.predict_into(&traj_cfg, Vec3::NEG_Z, Quat::IDENTITY, &mut traj_out);
         let (p2, _) = traj_out[0].root_local(&traj_state, traj_cfg.coord);
         let q = SearchQuery::new(&p2);
-        let _ = search_aabb(&db, &q, &mut mm_scratch);
-        let _ = step_matcher(&db, &mm_cfg, &mut mm_state, &q, dt, &mut mm_scratch);
+        let result = search_aabb(&db, &q, &mut mm_scratch).unwrap();
+        assert!(result.frame_index < 128 && result.total_cost.is_finite());
+        let event = step_matcher(&db, &mm_cfg, &mut mm_state, &q, dt, &mut mm_scratch);
+        assert!(tick != 0 || event.is_some());
+        assert_eq!(mm_state.current_clip(), Some(0));
+        assert!(mm_state.current_frame().unwrap() < 128);
 
         // 2. Inertializer (Spring + DeadBlend, including trigger_transition!)
         if tick == 3 {
@@ -315,7 +319,7 @@ fn all_core_solvers_perform_zero_heap_allocations_on_hot_path() {
         frame.refresh_models();
         frame.stage(|skel, pose, dt| {
             // 3. Foot Planting (callback + RapierSpatialQuery!)
-            let _ = step_foot_planting(
+            let floor = step_foot_planting(
                 skel,
                 pose,
                 &foot_cfg,
@@ -325,7 +329,7 @@ fn all_core_solvers_perform_zero_heap_allocations_on_hot_path() {
                 dt,
                 &mut NoopDebugSink,
             );
-            let _ = step_foot_planting(
+            let rapier = step_foot_planting(
                 skel,
                 pose,
                 &foot_cfg,
@@ -336,6 +340,9 @@ fn all_core_solvers_perform_zero_heap_allocations_on_hot_path() {
                 &mut NoopDebugSink,
             );
 
+            for plan in [floor, rapier] {
+                assert!(plan.legs.iter().all(|leg| leg.hit && leg.weight > 0.));
+            }
             let hand = LimbEffector {
                 root: rig.l_upper_arm,
                 target: Vec3::new(-0.7, 1.7, -0.8),
@@ -383,7 +390,8 @@ fn all_core_solvers_perform_zero_heap_allocations_on_hot_path() {
             assert!(apply_aim_ik_chain(skel, pose, &joints, &aim));
 
             // 4. Two-Bone, FABRIK, CCD, Look-At, NodeConstraints
-            let _ = apply_two_bone_ik(
+            let hip_before = pose.local(rig.l_hip);
+            let reached = apply_two_bone_ik(
                 skel,
                 pose,
                 &TwoBoneIkParams {
@@ -399,28 +407,38 @@ fn all_core_solvers_perform_zero_heap_allocations_on_hot_path() {
                     weight: 1.0,
                 },
             );
-            let _ = apply_fabrik(
-                skel,
-                pose,
-                &chain_cfg,
-                Vec3::new(-0.13, 0.15, -0.1),
-                &mut scratch,
+            // Soft reach may stop short of the exact goal.
+            assert!(reached || pose.local(rig.l_hip) != hip_before);
+            assert!(
+                apply_fabrik(
+                    skel,
+                    pose,
+                    &chain_cfg,
+                    Vec3::new(-0.13, 0.15, -0.1),
+                    &mut scratch,
+                )
+                .final_distance
+                .is_finite()
             );
-            let _ = apply_ccd(
-                skel,
-                pose,
-                &chain_cfg,
-                Vec3::new(-0.13, 0.15, -0.1),
-                &mut scratch,
+            assert!(
+                apply_ccd(
+                    skel,
+                    pose,
+                    &chain_cfg,
+                    Vec3::new(-0.13, 0.15, -0.1),
+                    &mut scratch,
+                )
+                .final_distance
+                .is_finite()
             );
-            let _ = apply_look_at(
+            assert!(apply_look_at(
                 skel,
                 pose,
                 &look_cfg,
                 &mut look_state,
                 Vec3::new(0.4, 1.7, -2.0),
                 dt,
-            );
+            ));
             apply_node_constraints(skel, pose, &constraints);
 
             step_angular_velocity_limit(skel, pose, &ang_cfg, &mut ang_state, dt);
@@ -439,8 +457,7 @@ fn all_core_solvers_perform_zero_heap_allocations_on_hot_path() {
             .write_skin_matrices(skel, &inv_bind, &mut skin)
             .unwrap();
     };
-    // Seed histories with a complete frame before counting ten more, including a cut.
-    step(0);
+    assert_zero_allocs("first frame and matcher selection", || step(0));
     assert_zero_allocs("hot_path_10_ticks", || {
         for tick in 1..=10 {
             step(tick);
@@ -453,7 +470,6 @@ fn all_core_solvers_perform_zero_heap_allocations_on_hot_path() {
     let mut restored_spring = SpringRigState::new(&spring_cfg);
     let mut restored_mm = MatcherState::new(&mm_cfg);
     let mut restored_traj = TrajectoryPredictorState::default();
-    let seed_vels = vec![JointVelocity::default(); skel.len()];
     assert_zero_allocs("rollback", || {
         restored_pose.copy_from(&pose);
         assert_eq!(restored_pose.locals(), pose.locals());
@@ -461,8 +477,6 @@ fn all_core_solvers_perform_zero_heap_allocations_on_hot_path() {
             .reset_to_rest(skel, Affine3A::IDENTITY)
             .unwrap();
         restored_pose.clone_from(&pose);
-        restored_inert.seed_current_pose(&alt_locals, None);
-        restored_inert.seed_current_pose(&alt_locals, Some(&seed_vels));
         restored_inert.copy_from(&inert_spring);
         assert_eq!(restored_inert, inert_spring);
         restored_inert.copy_from(&inert_dead);
@@ -690,4 +704,123 @@ fn host_gather_skin_rebase_and_external_contacts_allocate_nothing() {
         assert_eq!(predictor.position, 2. * delta);
         assert_eq!(feet.foot_locks[0].contact_pos, 2. * delta);
     });
+}
+
+#[test]
+fn primitive_sweeps_allocate_nothing_across_the_contact_boundary() {
+    for (shape, height) in [
+        (ColliderBuilder::capsule_y(1., 0.5), 1.5f32),
+        (ColliderBuilder::ball(1.), 1.),
+        (
+            ColliderBuilder::new(SharedShape::halfspace(RapierVector::Y)),
+            0.,
+        ),
+    ] {
+        let mut world = PhysicsWorld::new();
+        world.insert_collider(shape, None);
+        world.step();
+        let query = RapierSpatialQuery::new(world.query_pipeline());
+        let tangent = height + 0.125;
+        for y in [tangent.next_up(), tangent, tangent.next_down()] {
+            assert_zero_allocs("near-contact sphere", || {
+                let SphereCastResult::Hit(hit) =
+                    query.cast_sphere(Vec3::Y * y, 0.125, Vec3::NEG_Y, 1.)
+                else {
+                    panic!()
+                };
+                assert_eq!(hit.distance, (y - tangent).max(0.));
+                assert_eq!((hit.normal, hit.point), (Vec3::Y, Vec3::Y * height));
+            });
+        }
+    }
+}
+
+#[test]
+fn segmented_bvh_visits_all_candidates_without_allocating() {
+    let mut world = PhysicsWorld::new();
+    for i in 0..96 {
+        world.insert_collider(
+            ColliderBuilder::ball(0.25).translation(RapierVector::NEG_Y * i as f32),
+            None,
+        );
+    }
+    world.step();
+    let visits = core::sync::atomic::AtomicUsize::new(0);
+    let predicate = |_, _: &rapier3d::prelude::Collider| {
+        visits.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        true
+    };
+    let mut pipeline = world.query_pipeline();
+    pipeline.filter.predicate = Some(&predicate);
+    let query = RapierSpatialQuery::new(pipeline);
+    assert_zero_allocs("segmented BVH", || {
+        let ray = query.cast_ray(Vec3::Y, Vec3::NEG_Y, 100.).unwrap();
+        let SphereCastResult::Hit(sphere) = query.cast_sphere(Vec3::Y, 0.25, Vec3::NEG_Y, 100.)
+        else {
+            panic!()
+        };
+        assert_eq!((ray.distance, sphere.distance), (0.75, 0.5));
+        assert_eq!(visits.load(core::sync::atomic::Ordering::Relaxed), 192);
+    });
+}
+
+#[test]
+fn cloned_empty_scratch_needs_no_growth_on_first_fabrik_solve() {
+    let rig = Humanoid64::build();
+    let tree = rig.arm_tree();
+    let mut pose = Pose::from_rest(&rig.skeleton);
+    let mut scratch = SolverScratch::with_capacity(64).clone();
+    assert_zero_allocs("first cloned FABRIK", || {
+        let result = apply_fabrik(
+            &rig.skeleton,
+            &mut pose,
+            &tree.limbs[0].chain,
+            Vec3::new(-0.5, 1.35, -0.3),
+            &mut scratch,
+        );
+        assert!(result.iterations > 0 && result.final_distance.is_finite());
+        assert!(pose.is_local_dirty(rig.l_upper_arm));
+    });
+}
+
+#[test]
+fn reseeding_active_transitions_replaces_pose_and_velocity_without_allocating() {
+    let rig = Humanoid64::build();
+    let sk = &rig.skeleton;
+    let mut seed = sk.rest_locals().to_vec();
+    seed[0].translation = Vec3::X;
+    let mut vels = vec![JointVelocity::default(); sk.len()];
+    vels[0].linear = Vec3::Y * 2.;
+    let mut prior = vels.clone();
+    prior[0].linear = Vec3::NEG_Z * 4.;
+    for mode in [TransitionMode::Spring, TransitionMode::DeadBlend] {
+        let config = InertializerConfig {
+            mode,
+            ..Default::default()
+        };
+        for velocities in [None, Some(vels.as_slice())] {
+            let mut state = InertializerState::new(sk, mode);
+            let mut out = sk.rest_locals().to_vec();
+            state.seed_current_pose(sk.rest_locals(), Some(&prior));
+            state.trigger_transition(&config, &out, None, None);
+            state.update_locals(&config, &mut out, None, 1. / 60.);
+            assert!(state.is_active() && out[0].translation.z < 0.);
+            assert_zero_allocs("active reseed", || {
+                state.seed_current_pose(&seed, velocities);
+                assert!(!state.is_active());
+                out.copy_from_slice(sk.rest_locals());
+                state.trigger_transition(&config, &out, None, None);
+                assert!(state.is_active());
+                state.update_locals(&config, &mut out, None, 1. / 60.);
+                assert!(state.is_active());
+            });
+            let p = out[0].translation;
+            assert!(p.x > 0.9 && p.x < 1. && p.z == 0., "{mode:?} {p:?}");
+            if velocities.is_some() {
+                assert!(p.y > 0.01);
+            } else {
+                assert_eq!(p.y, 0.);
+            }
+        }
+    }
 }

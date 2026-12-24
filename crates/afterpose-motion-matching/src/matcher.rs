@@ -36,6 +36,9 @@ use crate::{
 use alloc::{boxed::Box, vec::Vec};
 
 const EMPTY: u32 = u32::MAX;
+// Preserve boundary snapping for ordinary steps. Beyond this many cycles
+// the f32 step itself has no fractional precision left.
+const LARGE_STEP: f64 = (1_u32 << f32::MANTISSA_DIGITS) as f64;
 
 /// Playback and transition policy. Durations and penalties must be finite and nonnegative, except
 /// that the continuation bias may be negative. Subnormal values are treated as zero.
@@ -261,8 +264,13 @@ impl MatcherState {
             return;
         }
         let clip = db.clip_ranges()[self.current_clip as usize];
-        let frames =
-            snap_cycles(self.frame_time_remainder + f64::from(dt) * f64::from(clip.sample_rate));
+        // The product of two f32 values is exact in f64. Strip full loops
+        // before adding the saved fraction, which can be smaller than one ulp.
+        let mut advance = f64::from(dt) * f64::from(clip.sample_rate);
+        if clip.looping && advance >= LARGE_STEP {
+            advance %= f64::from(clip.stop - clip.start);
+        }
+        let frames = snap_cycles(self.frame_time_remainder + advance);
         self.frame_time_remainder = frames % 1.0;
         let whole = frames - self.frame_time_remainder;
         if clip.looping {
@@ -417,14 +425,16 @@ pub fn try_step_matcher<'s>(
     scratch.prepare(db, query)?;
     state.advance(db, dt);
     let ended = state.ended;
-    let elapsed = state.search_timer + f64::from(dt);
     let interval = f64::from(flush_subnormal(config.search_interval_sec));
+    let dt = f64::from(dt);
+    let reduced = interval > 0.0 && dt >= interval * LARGE_STEP;
+    let elapsed = state.search_timer + if reduced { dt % interval } else { dt };
     let cycles = if interval > 0.0 {
         snap_cycles(elapsed / interval)
     } else {
         0.0
     };
-    if state.initialized && !ended && interval > 0.0 && cycles < 1.0 {
+    if state.initialized && !ended && interval > 0.0 && !reduced && cycles < 1.0 {
         state.search_timer = elapsed;
         state.record(None);
         return Ok(None);
@@ -709,6 +719,39 @@ mod tests {
                 state.validate_for(&db, &cfg).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn huge_loop_and_search_step_preserves_both_fractions() {
+        let mut builder = MotionDatabaseBuilder::new(scalar_schema());
+        builder.add_clip(1., true, &[0.; 3], &[]).unwrap();
+        let db = builder.build().unwrap();
+        let cfg = MatcherConfig {
+            search_interval_sec: 1.,
+            continuing_pose_cost_bias: -1.,
+            ..Default::default()
+        };
+        let mut scratch = SearchScratch::new(db.schema());
+        let mut state = MatcherState::new(&cfg);
+        for (dt, due) in [(0., true), (0.75, false), ((1_u64 << 52) as f32, true)] {
+            assert_eq!(
+                step_matcher(
+                    &db,
+                    &cfg,
+                    &mut state,
+                    &SearchQuery::new(&[0.]),
+                    dt,
+                    &mut scratch
+                )
+                .is_some(),
+                due
+            );
+        }
+        assert_eq!(state.current_frame(), Some(1));
+        assert_eq!(
+            (state.frame_time_remainder(), state.search_timer()),
+            (0.75, 0.75)
+        );
     }
 
     #[test]

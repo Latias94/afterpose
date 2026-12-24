@@ -65,7 +65,11 @@ jobs:
             --sort created_at --order desc --json id --jq ".[$keep:][].id" > "$RUNNER_TEMP/cache-ids"
           while read -r id; do
             if ! gh cache delete "$id" && ! gh cache delete "$id"; then
-              echo "::warning::Could not delete cache $id from $PREFIX (force_rebuild=${FORCE_REBUILD:-false}). It may have expired or may be reused."
+              if [[ "$FORCE_REBUILD" == true ]]; then
+                echo "::error::Forced rebuild failed to delete cache $id from $PREFIX"
+                exit 1
+              fi
+              echo "::warning::Could not delete cache $id from $PREFIX. It may have expired."
             fi
           done < "$RUNNER_TEMP/cache-ids"
       - uses: ./.github/actions/install-rust
@@ -76,6 +80,12 @@ jobs:
           save-cache: 'true'
           cache-on-failure: 'false'
           lookup-only: ${{ github.event_name == 'schedule' }}
+      - name: Require a cache miss after forced deletion
+        if: inputs.force_rebuild && steps.rust.outputs.cache-hit == 'true'
+        shell: bash
+        run: |
+          echo '::error::Forced rebuild restored an exact cache hit after deletion.'
+          exit 1
       - name: Warm native checks and test dependencies
         if: matrix.bucket == 'host-dev' && steps.rust.outputs.cache-hit != 'true'
         run: |

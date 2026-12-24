@@ -34,8 +34,5 @@ libm = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 bytemuck = { workspace = true, optional = true }
 
-[dev-dependencies]
-proptest.workspace = true
-
 [lints]
 workspace = true

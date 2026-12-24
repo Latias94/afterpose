@@ -32,22 +32,31 @@ use winit::{
 };
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+const MAX_SURFACE_RETRIES: u8 = 3;
+
 fn recover_surface<T>(
     surface: &mut Option<T>,
+    retries: &mut u8,
     lost: bool,
-    create: impl FnOnce() -> T,
-    configure: impl FnOnce(&T),
-) {
+    create: impl FnOnce() -> Result<T>,
+) -> Result<()> {
     if lost {
+        if *retries >= MAX_SURFACE_RETRIES {
+            return Err("Graphics surface repeatedly lost. Restart the sandbox to retry.".into());
+        }
+        *retries += 1;
         // A native window may own only one live presentation surface.
         *surface = None;
-        *surface = Some(create());
+        *surface = Some(create()?);
     }
-    configure(surface.as_ref().expect("window surface"));
+    Ok(())
 }
 
-fn surface_size(size: winit::dpi::PhysicalSize<u32>, limit: u32) -> (u32, u32) {
-    (size.width.clamp(1, limit), size.height.clamp(1, limit))
+fn surface_size(size: winit::dpi::PhysicalSize<u32>, limit: u32) -> ((u32, u32), f32) {
+    let longest = size.width.max(size.height).max(1);
+    let scale = f64::from(limit.min(longest)) / f64::from(longest);
+    let scaled = |n| ((f64::from(n) * scale).round() as u32).max(1);
+    ((scaled(size.width), scaled(size.height)), scale as f32)
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -90,6 +99,9 @@ struct WindowState {
     surface: Option<wgpu::Surface<'static>>,
     config: wgpu::SurfaceConfiguration,
     needs_configure: bool,
+    surface_retries: u8,
+    #[cfg(target_arch = "wasm32")]
+    presented: bool,
     surface_limit: u32,
     renderer: SandboxRenderer,
     input: egui_winit::State,
@@ -115,7 +127,7 @@ impl WindowState {
             .ok_or("No supported surface format")?;
         let renderer = SandboxRenderer::new(&adapter, config.format).await?;
         let surface_limit = renderer.device.limits().max_texture_dimension_2d;
-        (config.width, config.height) = surface_size(size, surface_limit);
+        (config.width, config.height) = surface_size(size, surface_limit).0;
         surface.configure(&renderer.device, &config);
         let input = egui_winit::State::new(
             renderer.context.clone(),
@@ -125,13 +137,16 @@ impl WindowState {
             None,
             Some(surface_limit as usize),
         );
-        let studio = Studio::new(initial_scene);
+        let studio = Studio::new(initial_scene, renderer.device.limits().max_buffer_size);
         window.request_redraw();
         Ok(Self {
             window,
             instance,
             surface: Some(surface),
             needs_configure: false,
+            surface_retries: 0,
+            #[cfg(target_arch = "wasm32")]
+            presented: false,
             surface_limit,
             config,
             renderer,
@@ -140,14 +155,14 @@ impl WindowState {
             last: seconds(),
         })
     }
-    fn redraw(&mut self) {
+    fn redraw(&mut self) -> Result<()> {
         use wgpu::CurrentSurfaceTexture as Frame;
         let size = self.window.inner_size();
         if size.width == 0 || size.height == 0 {
-            return;
+            return Ok(());
         }
         let surface = self.surface.as_ref().expect("configured surface");
-        let dimensions = surface_size(size, self.surface_limit);
+        let (dimensions, scale) = surface_size(size, self.surface_limit);
         if self.needs_configure || dimensions != (self.config.width, self.config.height) {
             self.needs_configure = false;
             (self.config.width, self.config.height) = dimensions;
@@ -156,49 +171,54 @@ impl WindowState {
         let frame = match surface.get_current_texture() {
             Frame::Success(f) | Frame::Suboptimal(f) => f,
             error @ (Frame::Lost | Frame::Outdated) => {
-                let size = self.window.inner_size();
                 recover_surface(
                     &mut self.surface,
+                    &mut self.surface_retries,
                     matches!(error, Frame::Lost),
-                    || {
-                        self.instance
-                            .create_surface(self.window.clone())
-                            .expect("recreate window surface")
-                    },
-                    |surface| {
-                        self.needs_configure = size.width == 0 || size.height == 0;
-                        if !self.needs_configure {
-                            (self.config.width, self.config.height) =
-                                surface_size(size, self.surface_limit);
-                            surface.configure(&self.renderer.device, &self.config);
-                        }
-                    },
-                );
+                    || Ok(self.instance.create_surface(self.window.clone())?),
+                )?;
+                self.needs_configure = true;
                 self.window.request_redraw();
-                return;
+                return Ok(());
             }
             Frame::Timeout => {
                 self.window.request_redraw();
-                return;
+                return Ok(());
             }
-            Frame::Occluded | Frame::Validation => return,
+            Frame::Occluded => return Ok(()),
+            Frame::Validation => return Err("Graphics surface validation failed.".into()),
         };
         let now = seconds();
         self.studio.tick((now - self.last) as f32);
         self.last = now;
-        let output = self.renderer.render(
-            &mut self.studio,
-            self.input.take_egui_input(&self.window),
-            &frame.texture,
-        );
+        // Winit already expressed screen_rect and pointer events in logical points.
+        // Only the number of render pixels per point changes on a capped surface.
+        let mut input = self.input.take_egui_input(&self.window);
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .native_pixels_per_point = Some(self.window.scale_factor() as f32 * scale);
+        let output = self
+            .renderer
+            .render(&mut self.studio, input, &frame.texture);
         self.input.handle_platform_output(&self.window, output);
         self.window.pre_present_notify();
         self.renderer.queue.present(frame);
+        self.surface_retries = 0;
+        #[cfg(target_arch = "wasm32")]
+        if !self.presented {
+            use winit::platform::web::WindowExtWebSys;
+            if let Some(canvas) = self.window.canvas() {
+                self.presented = canvas.set_attribute("data-ready", "true").is_ok();
+            }
+        }
         if (self.studio.playing && self.studio.scene.kind != Kind::Imported)
             || self.renderer.context.has_requested_repaint()
         {
             self.window.request_redraw();
         }
+        Ok(())
     }
 }
 #[derive(Default)]
@@ -279,7 +299,23 @@ impl ApplicationHandler for App {
         };
         let response = view.input.on_window_event(&view.window, &event);
         match event {
-            WindowEvent::RedrawRequested => view.redraw(),
+            WindowEvent::RedrawRequested => {
+                if let Err(error) = view.redraw() {
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        use winit::platform::web::WindowExtWebSys;
+                        if let Some(canvas) = view.window.canvas() {
+                            let _ = canvas.set_attribute("data-error", &error.to_string());
+                        }
+                    }
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        eprintln!("Sandbox rendering failed: {error}");
+                        event_loop.exit();
+                    }
+                    *slot = None;
+                }
+            }
             WindowEvent::Resized(_) | WindowEvent::Occluded(false) => view.window.request_redraw(),
             #[cfg(not(target_arch = "wasm32"))]
             WindowEvent::DroppedFile(path) => {
@@ -362,6 +398,20 @@ fn pixel_bytes(row: u32, height: u32) -> Result<usize> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn readback_layout(row: u32, height: u32, limit: u64) -> Result<(u32, u64)> {
+    let stride = row
+        .checked_next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+        .ok_or("Screenshot row is too wide")?;
+    let bytes = u64::from(stride) * u64::from(height);
+    if bytes > limit {
+        return Err(format!(
+            "Screenshot needs {bytes} readback bytes, GPU buffer limit is {limit}. Reduce --width or --height."
+        ).into());
+    }
+    Ok((stride, bytes))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 async fn capture(
     dir: &std::path::Path,
     kinds: &[Kind],
@@ -384,6 +434,9 @@ async fn capture(
         height: height * 2,
         depth_or_array_layers: 1,
     };
+    let row = size.width * 4;
+    let (stride, bytes) =
+        readback_layout(row, size.height, renderer.device.limits().max_buffer_size)?;
     let texture = renderer.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Retina capture"),
         size,
@@ -394,17 +447,15 @@ async fn capture(
         usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
         view_formats: &[],
     });
-    let row = size.width * 4;
-    let stride = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
     let buffer = renderer.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("Image readback"),
-        size: u64::from(stride) * u64::from(size.height),
+        size: bytes,
         usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
     std::fs::create_dir_all(dir)?;
     for &kind in kinds {
-        let mut studio = Studio::new(kind);
+        let mut studio = Studio::new(kind, renderer.device.limits().max_buffer_size);
         if frames == 0 {
             studio.advance(0.);
         }
@@ -504,36 +555,52 @@ mod tests {
     #[test]
     fn surface_dimensions_stay_within_device_limits() {
         use winit::dpi::PhysicalSize;
-        assert_eq!(surface_size(PhysicalSize::new(0, 0), 2048), (1, 1));
-        assert_eq!(
-            surface_size(PhysicalSize::new(5120, 2880), 4096),
-            (4096, 2880)
-        );
-        assert_eq!(
-            surface_size(PhysicalSize::new(5120, 2880), 2048),
-            (2048, 2048)
-        );
+        assert_eq!(surface_size(PhysicalSize::new(0, 0), 2048), ((1, 1), 1.));
+        for (width, height, limit, expected) in [
+            (5120, 2880, 4096, (4096, 2304)),
+            (5120, 2880, 2048, (2048, 1152)),
+            (2880, 5120, 2048, (1152, 2048)),
+            (800, 600, 2048, (800, 600)),
+            (5001, 3000, 2048, (2048, 1229)),
+        ] {
+            let ((w, h), scale) = surface_size(PhysicalSize::new(width, height), limit);
+            assert_eq!((w, h), expected);
+            assert!(w.max(h) <= limit);
+            for (pixels, rendered) in [(width, w), (height, h)] {
+                assert!((pixels as f32 * scale - rendered as f32).abs() <= 0.5);
+            }
+        }
     }
     #[test]
-    fn surface_recovery_preserves_outdated_and_drops_lost_before_creation() {
+    fn surface_recovery_preserves_outdated_and_bounds_lost_retries() {
         let mut slot = Some(Rc::new(1));
-        let weak = Rc::downgrade(slot.as_ref().unwrap());
-        recover_surface(
-            &mut slot,
-            false,
-            || panic!("unexpected recreation"),
-            |s| assert_eq!(**s, 1),
-        );
-        recover_surface(
-            &mut slot,
-            true,
-            || {
+        let mut retries = 0;
+        recover_surface(&mut slot, &mut retries, false, || {
+            panic!("unexpected recreation")
+        })
+        .unwrap();
+        assert_eq!(retries, 0);
+        for _ in 0..MAX_SURFACE_RETRIES {
+            let weak = Rc::downgrade(slot.as_ref().unwrap());
+            recover_surface(&mut slot, &mut retries, true, || {
                 assert!(weak.upgrade().is_none());
-                Rc::new(2)
-            },
-            |s| assert_eq!(**s, 2),
+                Ok(Rc::new(2))
+            })
+            .unwrap();
+        }
+        assert!(
+            recover_surface(&mut slot, &mut retries, true, || panic!("unbounded retry")).is_err()
         );
-        assert_eq!(**slot.as_ref().unwrap(), 2);
+        retries = 0;
+        assert!(recover_surface(&mut slot, &mut retries, true, || Err("failed".into())).is_err());
+        assert!(slot.is_none());
+    }
+    #[test]
+    fn readback_accounts_for_padding_and_device_limit() {
+        assert_eq!(readback_layout(260, 2, 1024).unwrap(), (512, 1024));
+        assert!(readback_layout(260, 2, 1023).is_err());
+        assert!(readback_layout(131072, 32768, u32::MAX.into()).is_err());
+        assert!(readback_layout(u32::MAX, 1, u64::MAX).is_err());
     }
     #[test]
     fn image_byte_count_does_not_wrap_at_four_gib() {

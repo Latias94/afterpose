@@ -123,11 +123,14 @@ assert_eq!(affines, [Affine3A::IDENTITY; 2]);
 
 ### Pattern B · Sparse ECS writeback and sockets
 
-Choose this path when other systems read the transform hierarchy. Start with host locals populated by this tick's sampler. Scatter after `finish()`, then run host hierarchy propagation. Ensure even unkeyed channels start the next tick from clean animation inputs. To exercise a sparse edit, turn the wrist after the bind-pose checks.
+Choose this path when other systems read the transform hierarchy. Start with host locals populated by this tick's sampler. Scatter after `finish()`, then run host hierarchy propagation. Ensure even unkeyed channels start the next tick from clean animation inputs. Whole-pose stages such as `InertializerState::update` use `mutate_locals_all` and mark every local dirty, even if some values stay unchanged. To see a sparse writeback, start a fresh sample and run just the wrist edit.
 
 ```rust
-solved.set_local_rotation(&skeleton, hand, glam::Quat::from_rotation_z(0.5));
-solved.finalize_rotations(&skeleton);
+let mut frame = PosePipeline::new(&skeleton, &mut pose, fixed_dt);
+frame.gather_with(root, |id| transforms[dfs_to_host[id.index()]]);
+frame.stage(|rig, p, _| p.set_local_rotation(rig, hand, glam::Quat::from_rotation_z(0.5)));
+let solved = frame.finish();
+assert!(solved.dirty_locals_iter().eq([hand]));
 if solved.has_dirty_locals() {
     for id in solved.dirty_locals_iter() {
         transforms[dfs_to_host[id.index()]] = solved.local(id);
@@ -167,6 +170,7 @@ impl SpatialQuery for Ground<'_> {
         let hit = self.world.ray_hits(origin, dir, max)
             .filter(|h| h.owner != self.character && !h.sensor)
             .filter(|h| (0.0..=max).contains(&h.distance))
+            .filter(|h| (0.0..=max).contains(&(origin - h.point).dot(-dir)))
             .min_by(|a, b| a.distance.partial_cmp(&b.distance).unwrap()
                 .then_with(|| (a.owner, a.shape_id).cmp(&(b.owner, b.shape_id))))?;
         Some(RaycastHit {
@@ -185,17 +189,17 @@ impl SpatialQuery for Ground<'_> {
 
 The default `cast_sphere` returns `SphereCastResult::Unsupported`, enabling the ankle and optional toe dual-ray fallback. If the backend performed a sweep and found nothing, return `Miss` to stop probing. Test equal distances in reversed traversal order and [remove a moving carrier](../moving-platforms-foot-ik/) mid-stance.
 
-When adapting a custom physics backend, watch four query edge cases:
+Check these cases when adapting a physics backend.
 
-- **Interior ray origins (`t == 0`)**: if the backend reports `-dir` when a ray starts inside a solid on a steep slope or stair lip, project the origin back to the surface so ankle alignment receives the true slope normal.
-- **Fractional sweeps and contact status**: convert `[0, 1]` sweep fractions into travel distance (`fraction * max_distance`), prefer the geometric surface normal over edge-biased contact normals on mesh seams, treat separating sweeps as `Miss`, and map backend validation errors to `None` / `Miss`.
-- **Multi-body self-exclusion**: if a character owns both an inner kinematic proxy and multiple hitbox or ragdoll bodies, exclude the character's collision layer in the broadphase or reject its body list inside a collector callback.
-- **Double-precision (`f64`) physics worlds**: keep a stepped `f64` reference origin (for example snapped to 256 m increments so rebases introduce no rounding error). Subtract that origin in `f64` before narrowing `Pose::root`, hit points and carrier translations to `f32`, add it back in `f64` inside `SpatialQuery` probes, and call `shift_origin(-delta)` on `afterpose` states whenever the reference origin steps.
+- **Interior ray origins.** For each ankle or toe ray, foot IK checks both travel distance and `dot(origin - hit.point, up)` against `0..=range`. Here `up = -dir`. At zero travel, use a valid surface normal. Projecting to the nearest surface can put the point above the origin. Discard out-of-range candidates before choosing the closest hit.
+- **Sphere sweeps.** Report a valid initial overlap first as `SphereCastResult::Hit` with zero distance, a surface point and a unit normal. A purely separating sweep without such contact is a `Miss`. Convert sweep fractions to travel distance with `fraction * max_distance`. Only `Unsupported` enables ray fallback.
+- **Multi-body self-exclusion.** Filter every proxy, hitbox and ragdoll body owned by the character before selecting the nearest contact.
+- **Double-precision physics.** Subtract the reference origin in `f64` before narrowing world coordinates to `f32`. Add it back in `f64` for queries against the absolute world. Even a grid-aligned rebase can round `f32` positions. Use the [same signed delta](#rebase-a-floating-origin) for all relative coordinates.
 
 ### Coordinate character controllers and ragdolls
 
-- **Character controllers**: let the kinematic controller own capsule movement, slope classification and moving-platform carry velocity. Gate `FootPlanting` locks off while airborne or unsupported, and feed the controller's **carry-subtracted relative velocity** into `afterpose-motion-matching`'s `TrajectoryPredictorState` so standing on a moving elevator does not trigger sprinting clips.
-- **Ragdoll handoff**: pass two consecutive `Pose` model frames when spawning a dynamic ragdoll so limbs inherit accurate linear and angular velocity. When blending back from a ragdoll into animation, map the physical bone subset back into locals (typically keeping rest bone lengths and scale), call `InertializerState::seed_current_pose(&locals, Some(&velocities))` to replace stale pre-ragdoll history, and immediately call `trigger_transition` into the recovery clip. For active ragdolls, drive physical joints from solved locals and run Stage 7 `SpringBone` afterward with limb capsules supplied as `ExternalSpringCollider`s.
+- **Character controllers.** Let the kinematic controller own capsule movement, slope classification and moving-platform carry velocity. Gate `FootPlanting` locks off while airborne or unsupported, and feed the controller's **carry-subtracted relative velocity** into `afterpose-motion-matching`'s `TrajectoryPredictorState` so standing on a moving elevator does not trigger sprinting clips.
+- **Ragdoll handoff.** Use two consecutive model frames to initialize body velocities. For recovery, fill a full skeleton-length slice of DFS locals from rest or animation, then overwrite the physical subset with parent-relative transforms. Call `history.seed_current_pose(&locals, Some(&velocities))` before `trigger_transition` into the recovery clip. The optional velocity slice must also cover every DFS bone. `JointVelocity` holds parent-frame local linear velocity (units/s) and spatial angular velocity (rad/s). Pass `None` if these rates are unavailable. For active ragdolls, drive joints from solved locals and supply limb capsules to Stage 7 as `ExternalSpringCollider`s.
 
 ## Connect grips, wind and scene colliders
 
@@ -252,11 +256,14 @@ step_spring_bones(&skeleton, &mut display_pose, &springs, &mut particles,
 | Cutscene camera cut | Keep character state. Resample any camera-driven target on its scheduled tick. | Reset camera interpolation only if the viewpoint jumps. |
 | Distance LOD cull → wake-up | Keep gameplay ticks running. Refresh the current sample and contacts on wake. | Skip hidden draws. Reseed stale springs on wake and resume with a normal frame delta. |
 
+For a teleport away from the origin, `predictor.reset()` clears the old trajectory and restores default coordinates. Set `predictor.position` to the destination and `predictor.facing` to the new world orientation before predicting again.
+
 ### Rebase a floating origin
 
-If the origin moves 1,000 units east, existing world positions move 1,000 units west. Apply `delta = -origin_shift` exactly once to each live buffer, together with the physics world, mesh transforms, targets and cached world sockets.
+If the origin moves 1,000 units east, existing world positions move 1,000 units west. Compute `origin_shift = new_origin - old_origin`. Apply `delta = -origin_shift` once to each relative buffer, including mesh transforms, targets, cached world sockets and any origin-relative physics world.
 
 ```rust
+let origin_shift = new_origin - old_origin;
 let delta = -origin_shift;
 pose.shift_origin(delta);
 locks.shift_origin(delta); // FootPlantingState includes both foot locks.
@@ -273,9 +280,11 @@ This runs in place with zero allocations. Check that a planted foot stays on its
 
 ## Checkpoint and replay deterministically
 
-1. **Save Tier 1 at Stage 6.** Preallocate matching ring slots. Use `copy_from` for the pose, inertializer, foot planting, gaze, angular limiter, matcher and predictor. Include host input, clip clocks, root motion and any delayed socket targets. Use `serde` for serialized snapshots and check rig and database versions before restore.
+1. **Save Tier 1 at Stage 6.** Preallocate matching ring slots. Use `copy_from` for the pose, inertializer, foot planting, gaze, angular limiter, matcher and predictor. Include host input, clip clocks, root motion and any delayed socket targets. `Pose::copy_from` copies in memory. `Pose` has no direct `serde` representation. Serialize `root` and DFS `locals`, check rig and database versions on restore, then use `reset_from_locals` and `refresh_all` to rebuild FK.
 2. **Reconstruct the original queries.** When physics lacks bit-reproducible results, capture `RecordedSpatialQuery` with ordered ray and sweep responses, including misses, and carrier transforms per tick. Use a fresh `cursor()` per replay. If a correction changes the probes, query a restored world for the new geometry.
 3. **Reconcile Tier 2 once.** Keep `SpringRigState` outside the ring. Compare predicted and corrected pre-spring poses at the same display time and origin. Call `particles.compensate_rollback_shift(&skeleton, &springs, &predicted, &corrected, 1.0)` before advancing springs.
+
+Set `chain.init_mode = ChainIkInitMode::Deterministic` for authoritative rollback and side-by-side FABRIK/CCD comparisons. Both solvers then start from the sampled pose. With `ChainIkInitMode::Incremental`, dedicate one `SolverScratch` to each chain and save and restore its `chain` and `rotations` with every checkpoint. Sharing it can seed one solve with the previous solve’s result.
 
 Enable `deterministic` for authoritative math. Feed identical fixed steps and sample bits into Stage 0. Keep interpolation order stable and avoid platform-dependent fused multiply-add (FMA) in the host sampler. Audit Cargo feature unification for `glam/scalar-math`, which can change the host SIMD layout. Compare Tier 1 locals across targets before comparing rendered output. See the [checkpoint implementation](../rollback-netcode/) and [determinism tests](../../concepts/determinism-and-ftz/).
 
@@ -286,6 +295,8 @@ Enable `deterministic` for authoritative math. Feed identical fixed steps and sa
 | Share read-only | Own per character |
 | --- | --- |
 | `Arc<Skeleton>`, `Arc<SpringRigConfig>`, `Arc<NodeConstraintPlan>`, `Arc<MotionDatabase>` and index tables | `Pose`, solver states, checkpoint ring, `SolverScratch::with_capacity(max_chain_len)` and disjoint palette slices |
+
+For Tree FABRIK, size `max_chain_len` for the **sum of joints across all active branches**. For independent sequential deterministic solves, the longest chain suffices.
 
 Borrow one immutable physics view for the tick. Resolve cross-character socket dependencies before dispatch or use saved targets. Join jobs before hierarchy propagation and GPU upload. This keeps locks out of the solver loop.
 

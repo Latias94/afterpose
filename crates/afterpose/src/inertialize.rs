@@ -33,10 +33,10 @@ use core::fmt;
 use glam::{Quat, Vec3};
 
 use crate::math::{
-    DEADZONE_EPS, EPS, clamp, floor, quat_abs, quat_differentiate_angular_velocity,
-    quat_from_scaled_axis, quat_mul, quat_mul_vec3, quat_normalize, quat_slerp, quat_slerp_via,
-    quat_to_scaled_axis, so3_left_jacobian, so3_left_jacobian_inv, vec3_deadzone, vec3_dot,
-    vec3_length, vec3_lerp,
+    DEADZONE_EPS, EPS, clamp, deadzone, floor, quat_abs, quat_differentiate_angular_velocity,
+    quat_from_scaled_axis, quat_length_sq, quat_mul, quat_mul_vec3, quat_normalize, quat_slerp,
+    quat_slerp_via, quat_to_scaled_axis, so3_left_jacobian, so3_left_jacobian_inv, vec3_deadzone,
+    vec3_dot, vec3_length, vec3_lerp,
 };
 use crate::spring_damper::{SpringStep, critical_settled, decay_factors};
 use crate::{JointVelocity, Pose, Skeleton, Transform};
@@ -452,7 +452,12 @@ impl Spring {
 impl DeadBlendConfig {
     fn halflives(self, diff: Vec3, velocity: Vec3) -> Vec3 {
         let axis = |distance: f32, speed: f32| {
-            let min = if distance * speed < 0.0 {
+            let distance = deadzone(distance, f32::MIN_POSITIVE);
+            let speed = deadzone(speed, f32::MIN_POSITIVE);
+            let min = if distance != 0.0
+                && speed != 0.0
+                && distance.is_sign_negative() != speed.is_sign_negative()
+            {
                 self.opposing_halflife_min
             } else {
                 self.halflife_min
@@ -497,18 +502,21 @@ struct DeadBlend {
     elapsed: f32,
     prev_slerp_delta: Quat,
     last_slerp_axis: Vec3,
-    #[cfg_attr(feature = "serde", serde(default))]
     unwrapped_angle: f32,
 }
 
 impl DeadBlend {
+    fn short_arc(delta: Quat) -> (Vec3, f32, Option<Vec3>) {
+        let short = quat_to_scaled_axis(delta);
+        let theta = vec3_length(short);
+        (short, theta, (theta > EPS).then(|| short / theta))
+    }
+
     fn new(source: Sample, dst: Transform, config: DeadBlendConfig) -> Self {
         let mut delta = Quat::IDENTITY;
         quat_slerp_via(source.pose.rotation, dst.rotation, 0.0, &mut delta);
-        let axis = Vec3::new(delta.x, delta.y, delta.z);
-        let len = vec3_length(axis);
         let v = source.velocity;
-        let rotation = quat_to_scaled_axis(delta);
+        let (rotation, theta, axis) = Self::short_arc(delta);
         Self {
             source,
             halflives: Channels {
@@ -521,8 +529,8 @@ impl DeadBlend {
             },
             elapsed: 0.0,
             prev_slerp_delta: delta,
-            unwrapped_angle: vec3_length(rotation),
-            last_slerp_axis: if len > EPS { axis / len } else { Vec3::ZERO },
+            unwrapped_angle: theta,
+            last_slerp_axis: axis.unwrap_or(Vec3::ZERO),
         }
     }
 
@@ -560,13 +568,8 @@ impl DeadBlend {
         let delta = self.prev_slerp_delta;
         // Pick the equivalent logarithm nearest the previous unwrapped vector.
         // At exact turns keep the last observed axis until it is resolvable again.
-        let short = quat_to_scaled_axis(delta);
-        let theta = vec3_length(short);
-        let axis = if theta > EPS {
-            short / theta
-        } else {
-            self.last_slerp_axis
-        };
+        let (short, theta, axis) = Self::short_arc(delta);
+        let axis = axis.unwrap_or(self.last_slerp_axis);
         let previous = vec3_dot(axis, self.last_slerp_axis) * self.unwrapped_angle;
         let turns = floor((previous - theta) / TAU + 0.5);
         let angle = theta + turns * TAU;
@@ -610,6 +613,8 @@ enum Transition {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 struct BoneState {
+    // Finite-difference origin. While a spring is pending this stays at the
+    // latest clip boundary, independent of the original offset's cut_dst_t0.
     previous: Sample,
     output: Sample,
     transition: Transition,
@@ -647,7 +652,7 @@ struct InertializerSnapshot {
 #[cfg(feature = "serde")]
 mod validation {
     use super::*;
-    use crate::math::{quat_length_sq, vec3_length_sq};
+    use crate::math::vec3_length_sq;
 
     fn unit(q: Quat) -> bool {
         q.is_finite() && (quat_length_sq(q) - 1.0).abs() <= 1e-4
@@ -708,6 +713,13 @@ mod validation {
             let h = self.halflives;
             let axis = self.last_slerp_axis;
             let delta = self.prev_slerp_delta;
+            let (.., theta, direction) = Self::short_arc(delta);
+            let angle = self.unwrapped_angle;
+            // The tracked vector must represent the same rotation modulo whole turns.
+            // Near identity the previous axis is retained, even across a sign change.
+            let signed = direction.map_or(angle, |dir| angle.copysign(vec3_dot(dir, axis)));
+            let turns = floor((signed - theta) / TAU + 0.5);
+            let expected = theta + turns * TAU;
             self.source.valid()
                 && h.valid()
                 && [h.translation, h.rotation, h.scale]
@@ -719,11 +731,11 @@ mod validation {
                 && self.unwrapped_angle.is_finite()
                 && self.unwrapped_angle >= 0.0
                 && axis.is_finite()
+                && expected.is_finite()
+                && (signed - expected).abs() <= 4.0 * f32::EPSILON * angle.max(1.0)
                 && ((vec3_length_sq(axis) - 1.0).abs() <= 1e-4
-                    || (axis == Vec3::ZERO
-                        && self.unwrapped_angle <= 2.0 * EPS
-                        && vec3_length_sq(Vec3::new(delta.x, delta.y, delta.z)) <= EPS * EPS
-                        && delta.w > 0.0))
+                    && direction.is_none_or(|dir| vec3_dot(axis, dir).abs() >= 1.0 - 1e-4)
+                    || (axis == Vec3::ZERO && direction.is_none() && turns == 0.0 && delta.w > 0.0))
         }
     }
 }
@@ -842,8 +854,9 @@ impl InertializerState {
     ///
     /// Clears any active transition and skipped-tick debt so an immediate
     /// [`Self::trigger_transition`] starts from `locals` and optional analytic
-    /// `velocities` rather than a stale pre-handoff animation frame. Supply finite
-    /// transforms with unit rotations in DFS order.
+    /// `velocities`. Supply DFS-ordered finite translations and scales, finite
+    /// rotations with squared norm within `1e-4` of one, and finite parent-frame
+    /// linear and angular velocities (units/s and rad/s). Padding is cleared.
     ///
     /// ```
     /// use afterpose::{JointVelocity, SkeletonBuilder, Transform, inertialize::*};
@@ -869,18 +882,46 @@ impl InertializerState {
     /// # Panics
     ///
     /// Panics before mutating state if `locals` or `velocities` does not match the
-    /// skeleton length.
+    /// skeleton length or fails the component checks above.
     pub fn seed_current_pose(
         &mut self,
         locals: &[Transform],
         velocities: Option<&[JointVelocity]>,
     ) {
-        assert_eq!(locals.len(), self.bones.len());
-        if let Some(v) = velocities {
-            assert_eq!(v.len(), self.bones.len());
+        self.try_seed_current_pose(locals, velocities)
+            .expect("invalid pose or velocity for inertializer");
+    }
+
+    /// Fallible [`Self::seed_current_pose`]. Invalid lengths or components leave
+    /// the entire history unchanged. Padding is ignored on input and stored as zero.
+    pub fn try_seed_current_pose(
+        &mut self,
+        locals: &[Transform],
+        velocities: Option<&[JointVelocity]>,
+    ) -> Result<(), &'static str> {
+        if locals.len() != self.bones.len() || velocities.is_some_and(|v| v.len() != locals.len()) {
+            return Err("mismatched seed length");
+        }
+        if locals
+            .iter()
+            .any(|t| !t.is_finite() || (quat_length_sq(t.rotation) - 1.0).abs() > 1e-4)
+        {
+            return Err("invalid seed transform");
+        }
+        if velocities.is_some_and(|v| {
+            v.iter()
+                .any(|v| !v.linear.is_finite() || !v.angular.is_finite())
+        }) {
+            return Err("invalid seed velocity");
         }
         for (i, bone) in self.bones.iter_mut().enumerate() {
-            let sample = Sample::input(locals[i], velocities.map(|v| v[i]), None, 0.0);
+            let t = locals[i];
+            let sample = Sample::input(
+                Transform::new(t.translation, t.rotation, t.scale),
+                velocities.map(|v| v[i]),
+                None,
+                0.0,
+            );
             bone.previous = sample;
             bone.output = sample;
             bone.transition = Transition::Inactive;
@@ -889,6 +930,7 @@ impl InertializerState {
         self.active = false;
         self.has_prev_input = true;
         self.skipped_ticks = 0;
+        Ok(())
     }
 
     /// Whether any bones are still transitioning at the last sampled frame.
@@ -954,13 +996,9 @@ impl InertializerState {
                 };
                 bone.transition = match config.mode {
                     TransitionMode::Spring => {
-                        let seed = if dst_velocities.is_some() && !scale {
-                            SpringSeed::Ready(pending.resolve(dst.velocity, scale))
-                        } else {
-                            pending
-                        };
+                        // Retain the exact source until time advances, even for analytic cuts.
                         Transition::Spring(Spring {
-                            seed,
+                            seed: pending,
                             start_tick: self.clock.elapsed_ticks,
                             halflife: config.halflife(i),
                         })
@@ -976,6 +1014,18 @@ impl InertializerState {
                         Transition::DeadBlend(DeadBlend::new(source, dst.pose, config.dead_blend))
                     }
                 };
+            } else if let Transition::Spring(spring) = &mut bone.transition {
+                if matches!(spring.seed, SpringSeed::Pending { .. }) {
+                    spring.rebase(self.clock, scale, &mut cached_step);
+                    spring.start_tick = self.clock.elapsed_ticks;
+                    if let SpringSeed::Pending {
+                        elapsed, analytic, ..
+                    } = &mut spring.seed
+                    {
+                        *elapsed = 0.0;
+                        *analytic = analytic.or_else(|| dst_velocities.map(|v| v[i]));
+                    }
+                }
             }
             bone.previous = dst;
             dead |= matches!(bone.transition, Transition::DeadBlend(_));
@@ -1053,20 +1103,49 @@ impl InertializerState {
                 self.has_prev_input.then_some(bone.previous.pose),
                 interval,
             );
+            if interval == 0.0 && self.has_prev_input && dst.pose == bone.previous.pose {
+                if analytic.is_none() {
+                    dst.velocity = bone.previous.velocity;
+                } else {
+                    dst.velocity.scale = bone.previous.velocity.scale;
+                }
+            }
+            let mut keep_origin = false;
             bone.output = match &mut bone.transition {
                 Transition::Inactive => dst,
                 Transition::Spring(spring) => {
+                    let mut exact_source = None;
                     if let SpringSeed::Pending {
+                        cut_src_out,
                         cut_dst_t0,
+                        weight,
+                        analytic: cut_velocity,
                         elapsed,
+                        prior_decay,
                         ..
                     } = &mut spring.seed
                     {
                         *elapsed = (*elapsed + interval).min(f32::MAX);
-                        if *elapsed > EPS {
-                            dst = Sample::input(*local, analytic, Some(*cut_dst_t0), *elapsed);
+                        if *elapsed == 0.0
+                            && prior_decay.is_none()
+                            && *weight == 1.0
+                            && bone.previous.pose == *cut_dst_t0
+                            && *local == *cut_dst_t0
+                        {
+                            let mut src = *cut_src_out;
+                            if !scale {
+                                src.pose.scale = dst.pose.scale;
+                                src.velocity.scale = dst.velocity.scale;
+                            }
+                            exact_source = Some(src);
+                        }
+                        if *elapsed > EPS || (*elapsed > 0.0 && cut_velocity.is_some() && !scale) {
+                            dst =
+                                Sample::input(*local, analytic, Some(bone.previous.pose), *elapsed);
                             spring.seed =
                                 SpringSeed::Ready(spring.seed.resolve(dst.velocity, scale));
+                        } else {
+                            keep_origin = true;
                         }
                     }
                     // Resolve the seed before rebasing. This also covers a change
@@ -1079,14 +1158,18 @@ impl InertializerState {
                         }
                         spring.halflife = halflife;
                     }
-                    let offset = spring.at(self.clock, scale, &mut cached_step);
-                    if matches!(spring.seed, SpringSeed::Ready(_))
-                        && offset.settled(spring.halflife)
-                    {
-                        bone.transition = Transition::Inactive;
-                        dst
+                    if let Some(src) = exact_source {
+                        src
                     } else {
-                        offset.for_output().apply(dst, scale)
+                        let offset = spring.at(self.clock, scale, &mut cached_step);
+                        if matches!(spring.seed, SpringSeed::Ready(_))
+                            && offset.settled(spring.halflife)
+                        {
+                            bone.transition = Transition::Inactive;
+                            dst
+                        } else {
+                            offset.for_output().apply(dst, scale)
+                        }
                     }
                 }
                 Transition::DeadBlend(blend) => {
@@ -1111,7 +1194,9 @@ impl InertializerState {
                     }
                 }
             };
-            bone.previous = dst;
+            if !keep_origin || dst.pose == bone.previous.pose {
+                bone.previous = dst;
+            }
             *local = bone.output.pose;
             self.active |= bone.transition != Transition::Inactive;
         }
@@ -1222,6 +1307,154 @@ mod tests {
             error.is_finite() && vec3_length(error) < tolerance,
             "{a:?} vs {b:?}"
         );
+    }
+
+    #[test]
+    fn masked_pending_cut_keeps_displacement_but_restarts_velocity_interval() {
+        let cfg = InertializerConfig {
+            inertialize_scale: true,
+            ..Default::default()
+        };
+        let mut state = InertializerState::new(&rig(1), cfg.mode);
+        let source = Transform::from_translation(Vec3::X);
+        state.seed_current_pose(&[source], None);
+        state.trigger_transition(&cfg, &[Transform::IDENTITY], None, None);
+        state.update_locals(&cfg, &mut [Transform::IDENTITY], None, EPS * 0.5);
+        let new = Transform::new(100. * Vec3::X, rotation(1.).rotation, Vec3::splat(4.));
+        state.trigger_transition(&cfg, &[new], None, Some(&[0.]));
+        let mut frame = [new];
+        state.update_locals(&cfg, &mut frame, None, 0.01);
+        assert_eq!(state.bones[0].previous.velocity, Channels::default());
+        assert!((100.9..101.).contains(&frame[0].translation.x));
+        assert_eq!(frame[0].scale, new.scale);
+        assert!(quat_angle_between(frame[0].rotation, new.rotation) < EPS);
+    }
+
+    #[test]
+    fn zero_time_preserves_target_rate_and_exact_full_weight_source() {
+        let cfg = InertializerConfig::default();
+        let mut state = InertializerState::new(&rig(1), cfg.mode);
+        let src = Transform::from_translation(Vec3::X);
+        let dst = Transform::from_translation(Vec3::splat(1e30));
+        let velocity = [JointVelocity {
+            linear: Vec3::X,
+            angular: Vec3::Z,
+        }];
+        for rates in [None, Some(velocity.as_slice())] {
+            state.seed_current_pose(&[src], Some(&velocity));
+            state.update_locals(&cfg, &mut [src], None, 0.);
+            assert_eq!(state.bones[0].output.velocity.rotation, Vec3::Z);
+            state.trigger_transition(&cfg, &[dst], rates, None);
+            let before = state.bones[0].previous;
+            for _ in 0..2 {
+                let mut frame = [dst];
+                state.update_locals(&cfg, &mut frame, None, 0.);
+                assert_eq!(frame[0], src);
+                assert_eq!(state.bones[0].output.velocity.translation, Vec3::X);
+                assert_eq!(state.bones[0].previous, before);
+            }
+        }
+    }
+
+    #[test]
+    fn zero_time_resampling_a_running_spring_preserves_all_rates() {
+        let cfg = InertializerConfig {
+            inertialize_scale: true,
+            ..Default::default()
+        };
+        let mut state = InertializerState::new(&rig(1), cfg.mode);
+        state.seed_current_pose(&[Transform::IDENTITY], None);
+        state.trigger_transition(&cfg, &[Transform::from_translation(Vec3::X)], None, None);
+        let target = Transform::new(Vec3::X * 1.25, rotation(0.2).rotation, Vec3::splat(1.2));
+        state.update_locals(&cfg, &mut [target], None, 0.1);
+        let before = state.clone();
+        state.update_locals(&cfg, &mut [target], None, 0.);
+        assert_eq!(state, before);
+    }
+
+    #[test]
+    fn pose_seed_clears_padding_and_rejects_invalid_last_sample_atomically() {
+        extern crate std;
+        let mut state = InertializerState::new(&rig(2), TransitionMode::Spring);
+        let padded = Transform {
+            _pad0: f32::NAN,
+            _pad1: 42.,
+            ..Transform::IDENTITY
+        };
+        state.seed_current_pose(&[padded; 2], None);
+        assert_eq!(state.bones[0].previous.pose, Transform::IDENTITY);
+        assert_eq!(state.bones[0].output.pose, Transform::IDENTITY);
+        let before = state.clone();
+        let mut input = [Transform::from_translation(Vec3::Z); 2];
+        input[1].rotation.w = 2.;
+        assert!(
+            std::panic::catch_unwind(core::panic::AssertUnwindSafe(
+                || state.seed_current_pose(&input, None)
+            ))
+            .is_err()
+        );
+        assert_eq!(state, before);
+        input[1] = Transform::IDENTITY;
+        let mut rates = [JointVelocity::default(); 2];
+        rates[1].angular.x = f32::INFINITY;
+        assert!(state.try_seed_current_pose(&input, Some(&rates)).is_err());
+        assert_eq!(state, before);
+    }
+
+    #[test]
+    fn opposing_rate_uses_normal_operand_signs_even_if_product_underflows() {
+        let cfg = DeadBlendConfig::default();
+        let tiny = f32::from_bits(1);
+        let h = cfg.halflives(Vec3::new(1e-25, -tiny, 1e-25), Vec3::new(-1e-25, 1., -tiny));
+        assert_eq!(
+            h,
+            Vec3::new(
+                cfg.opposing_halflife_min,
+                cfg.halflife_min,
+                cfg.halflife_min
+            )
+        );
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn dead_blend_cut_snapshot_roundtrips_axis_boundary_and_checks_angle() {
+        let config = InertializerConfig {
+            mode: TransitionMode::DeadBlend,
+            ..Default::default()
+        };
+        // sqrt rounds this vector to EPS even though its square exceeds EPS².
+        let v = Vec3::new(EPS, 3.2e-10, 0.);
+        assert_eq!(vec3_length(v), EPS);
+        assert!(vec3_dot(v, v) > EPS * EPS);
+        let boundary = Transform::from_rotation(Quat::from_xyzw(v.x, v.y, v.z, 1.));
+        for target in [
+            boundary,
+            rotation(0.),
+            rotation(EPS),
+            rotation(1.5 * EPS),
+            rotation(2. * EPS),
+            rotation(0.75),
+        ] {
+            let mut state = InertializerState::new(&rig(1), config.mode);
+            state.seed_current_pose(&[Transform::IDENTITY], None);
+            state.trigger_transition(&config, &[target], None, None);
+            let snapshot = || InertializerSnapshot {
+                bones: state.bones.clone(),
+                mode: state.mode,
+                clock: state.clock,
+                active: true,
+                has_prev_input: true,
+                skipped_ticks: 0,
+            };
+            assert_eq!(InertializerState::try_from(snapshot()).unwrap(), state);
+            let mut bad = snapshot();
+            let Transition::DeadBlend(ref mut d) = bad.bones[0].transition else {
+                unreachable!()
+            };
+            d.unwrapped_angle += 0.1;
+            assert!(InertializerState::try_from(bad).is_err());
+        }
     }
 
     #[test]
@@ -1361,6 +1594,8 @@ mod tests {
                     "{degrees}"
                 );
                 close(out.velocity.rotation, Vec3::Z * angle, 1e-4);
+                #[cfg(feature = "serde")]
+                assert!(blend.valid());
             }
         }
     }

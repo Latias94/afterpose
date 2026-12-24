@@ -63,8 +63,8 @@ pub enum StiffnessModel {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SubstepConfig {
-    /// Simulation interval in seconds, finite and greater than [`crate::math::EPS`]. Defaults to
-    /// 1/60 s.
+    /// Simulation interval in seconds, above [`crate::math::EPS`] and at most
+    /// `f32::MAX / (u64::MAX as f32)` so the full tick clock fits. Defaults to 1/60 s.
     pub fixed_dt: f32,
     /// Positive catch-up budget per display frame. Excess whole steps are discarded.
     pub max_substeps: u32,
@@ -74,6 +74,11 @@ pub struct SubstepConfig {
     pub interpolate_output: bool,
     /// Optional nonnegative angular rate cap in radians per second for the spring solve.
     pub max_angular_speed: Option<f32>,
+}
+
+pub(super) fn valid_fixed_dt(dt: f32) -> bool {
+    // This upper bound also keeps dt squared representable.
+    dt > EPS && dt <= f32::MAX / (u64::MAX as f32)
 }
 
 impl Default for SubstepConfig {
@@ -584,8 +589,7 @@ impl RigData {
     fn validate(&self) -> Result<(), SpringConfigError> {
         use SpringConfigError::*;
         let sub = self.substep;
-        if !sub.fixed_dt.is_finite()
-            || sub.fixed_dt <= EPS
+        if !valid_fixed_dt(sub.fixed_dt)
             || sub.max_substeps == 0
             || sub.max_angular_speed.is_some_and(|v| !nonnegative(v))
         {
@@ -863,6 +867,9 @@ impl<'a> SpringRigBuilder<'a> {
     /// Validate topology and parameters, bake depth curves and resolve virtual tail aliases. Returns
     /// [`SpringConfigError`] if the rig cannot be prepared.
     pub fn build(self) -> Result<SpringRigConfig, SpringConfigError> {
+        if !valid_fixed_dt(self.substep.fixed_dt) {
+            return Err(SpringConfigError::InvalidSubstep);
+        }
         let bone_count = self.skeleton.len();
         let mut seen = vec![false; bone_count];
         let mut chains = self.chains;
@@ -1234,7 +1241,7 @@ mod tests {
             builder.build(),
             Err(SpringConfigError::InvalidBone(BoneId(1)))
         );
-        for dt in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+        for dt in [0.0, -1.0, f32::NAN, f32::INFINITY, 2e19, f32::MAX] {
             let mut builder = SpringRigBuilder::new(&sk);
             builder.substep.fixed_dt = dt;
             assert_eq!(builder.build(), Err(SpringConfigError::InvalidSubstep));

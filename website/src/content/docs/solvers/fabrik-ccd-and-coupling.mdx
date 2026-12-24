@@ -10,13 +10,16 @@ import SandboxLink from '../../../components/SandboxLink.astro';
 
 List adjacent joints from root to tip in `ChainIkConfig::joints`. Give each `ChainIkJointConfig` a bone, weight and `JointLimit`. With `extend_end_bone: None`, the last joint serves as a position marker and retains its local rotation. Add a direction and length to aim a virtual extension instead.
 
-Reserve `SolverScratch::with_capacity(chain.joints.len())` once. Compare the same target on two copies of the input pose.
+Reserve `SolverScratch::with_capacity(chain.joints.len())` once. For authoritative rollback and side-by-side solver comparisons, set `ChainIkInitMode::Deterministic`. Compare the same target on two copies of the input pose. Both solves can reuse scratch because each starts from its own pose.
 
 ```rust
-use afterpose::ik::{apply_fabrik, apply_ccd};
+use afterpose::ik::{ChainIkInitMode, apply_fabrik, apply_ccd};
+chain.init_mode = ChainIkInitMode::Deterministic;
 let a = apply_fabrik(&rig, &mut first, &chain, target, &mut scratch);
 let b = apply_ccd(&rig, &mut second, &chain, target, &mut scratch);
 ```
+
+`ChainIkInitMode::Incremental` reuses previous rotations when joint IDs match. Give each chain a dedicated `SolverScratch` and save and restore its `chain` and `rotations` with every checkpoint. Sharing scratch here would give CCD a head start from FABRIK.
 
 FABRIK alternates endpoint and root-pinned passes. CCD rotates from tip toward root, updating the tip immediately and deferring the other downstream positions to a forward pass. Compare `final_distance`, `iterations` and `reached`. If more iterations leave the same residual, check limits, extension and target distance. `max_angular_delta` can bound an update.
 

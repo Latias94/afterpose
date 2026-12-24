@@ -29,12 +29,11 @@ impl SpatialQuery for Floor {
     }
 }
 
-#[test]
-fn planted_feet_follow_static_ground_and_a_moving_deck_across_rebases() {
+fn biped(hip_offset: f32) -> (afterpose::Skeleton, FootPlantingConfig) {
     let mut builder = SkeletonBuilder::new(CoordSystem::RH_Y_UP);
     let root = builder.add_bone(None, Transform::IDENTITY);
     let pelvis = builder.add_bone(Some(root), Transform::from_translation(Vec3::Y));
-    for x in [-0.125, 0.125] {
+    for x in [-hip_offset, hip_offset] {
         let hip = builder.add_bone(Some(pelvis), Transform::from_translation(Vec3::X * x));
         let knee = builder.add_bone(
             Some(hip),
@@ -57,6 +56,12 @@ fn planted_feet_follow_static_ground_and_a_moving_deck_across_rebases() {
         }),
         ..Default::default()
     };
+    (sk, cfg)
+}
+
+#[test]
+fn planted_feet_follow_static_ground_and_a_moving_deck_across_rebases() {
+    let (sk, cfg) = biped(0.125);
     for id in [None, Some(CarrierId(123))] {
         let step = |state: &mut FootPlantingState, shift: Vec3, frame: i32| {
             let movement = if id.is_some() {
@@ -194,4 +199,63 @@ fn root_local_predictions_remain_bit_exact_for_representable_offsets() {
     state.shift_origin(Vec3::NAN);
     state.shift_origin(Vec3::splat(f32::MAX));
     assert_eq!(state.position, Vec3::splat(f32::MAX));
+}
+
+#[test]
+fn rebase_recomputes_identical_fk_and_foot_locks_from_every_cache_state() {
+    // The hip offset loses low bits if added to the old root before rebasing.
+    let (sk, cfg) = biped(0.13);
+    let mut dirty = Pose::from_rest(&sk);
+    dirty.set_root(Affine3A::from_translation(Vec3::X * 256.));
+    let mut partial = dirty.clone();
+    partial.model_lazy(&sk, cfg.legs[0].ankle);
+    let mut clean = dirty.clone();
+    clean.refresh_all(&sk);
+    let floor = Floor {
+        position: Vec3::ZERO,
+        id: None,
+    };
+    let run = |mut pose: Pose| {
+        pose.shift_origin(-256. * Vec3::X);
+        assert!((0..sk.len()).all(|i| pose.is_model_dirty(BoneId(i as u16))));
+        let fk: Vec<_> = pose
+            .refresh_all_and_models(&sk)
+            .iter()
+            .map(|m| m.to_cols_array().map(f32::to_bits))
+            .collect();
+        assert_eq!(pose.models_if_synced().unwrap(), sk.rest_models());
+        let mut state = FootPlantingState::default();
+        let plan = step_foot_planting(
+            &sk,
+            &mut pose,
+            &cfg,
+            &mut state,
+            &floor,
+            [Some(true); 2],
+            1. / 60.,
+            &mut NoopDebugSink,
+        );
+        assert!(plan.legs.iter().all(|leg| leg.hit && leg.locked));
+        (fk, state, plan)
+    };
+    let expected = run(dirty);
+    assert_eq!(run(clean), expected);
+    assert_eq!(run(partial), expected);
+}
+
+#[test]
+fn overflowing_root_rebase_preserves_root_cache_and_writeback() {
+    let sk = super::chain(3);
+    let mut p = Pose::from_rest(&sk);
+    let root = Affine3A::from_translation(Vec3::X * f32::MAX);
+    p.set_root(root);
+    p.set_local_translation(&sk, BoneId(2), Vec3::Z);
+    let cached = p.model_lazy(&sk, BoneId(1));
+    for delta in [Vec3::new(f32::MAX, 1., 0.), Vec3::INFINITY, Vec3::NAN] {
+        p.shift_origin(delta);
+        assert_eq!(p.root(), root);
+        assert_eq!(p.model_if_synced(BoneId(1)), Some(cached));
+        assert!(p.is_model_dirty(BoneId(2)));
+        assert!(p.dirty_locals_iter().eq([BoneId(2)]));
+    }
 }

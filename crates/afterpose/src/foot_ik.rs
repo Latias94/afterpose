@@ -263,6 +263,8 @@ pub struct FootPlantingState {
 
 impl FootPlantingState {
     /// Rebase initialized feet without changing weights or pelvis motion.
+    /// Apply the same displacement as [`Pose::shift_origin`] only after checking that
+    /// the new root translation is finite. Refresh FK before reading cached models.
     /// If either history overflows, reset both feet and the shared spring together.
     pub fn shift_origin(&mut self, delta: Vec3) {
         for foot in &mut self.foot_locks {

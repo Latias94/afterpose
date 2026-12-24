@@ -33,6 +33,12 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Reject checked-in WebAssembly binaries
+        run: |
+          if git ls-files --error-unmatch -- '*.wasm' 2>/dev/null; then
+            echo '::error::Generate the sandbox from source and remove tracked .wasm files.'
+            exit 1
+          fi
       - name: Classify changes against the checked-out merge or push
         id: paths
         shell: bash
@@ -48,7 +54,9 @@ jobs:
               case "$file" in
                 website/*) website=true ;;
                 .github/workflows/pages.yml|.github/actions/setup-wasm-tools/*) website=true; wasm=true ;;
-                .github/workflows/ci.yml|crates/afterpose-sandbox/*) website=true; rust=true; wasm=true ;;
+                Cargo.toml|Cargo.lock|.github/actions/install-rust/*|.github/workflows/ci.yml|\
+                crates/afterpose/*|crates/afterpose-motion-matching/*|crates/afterpose-sandbox/*)
+                  website=true; rust=true; wasm=true ;;
                 scripts/build_wasm_sandbox.py) website=true; wasm=true ;;
                 *.md|docs/*|LICENSE-*|.github/dependabot.yml) ;;
                 crates/afterpose-tests/*|crates/afterpose-rapier3d/*) rust=true ;;
@@ -70,6 +78,7 @@ jobs:
           python-version: '3.13'
       - run: cargo fmt --all -- --check
       - run: |
+          python3 -B scripts/build_wasm_sandbox.py --self-test
           python3 -B scripts/check_determinism_hygiene.py
           python3 -B scripts/check_determinism_hygiene.py --self-test
           python3 -B scripts/check_release_version.py check
@@ -161,7 +170,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # Reserve arm64 golden-hash runs for main, the merge queue and manual checks.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     permissions:

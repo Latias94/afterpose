@@ -165,7 +165,7 @@ fn scalar_schema() -> FeatureSchema {
 
 /// Narrow a finite intermediate only at the public f32 storage boundary.
 fn finite_f32(x: f64) -> f32 {
-    x.clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32
+    schema::flush_subnormal(x.clamp(f64::from(f32::MIN), f64::from(f32::MAX)) as f32)
 }
 
 #[test]

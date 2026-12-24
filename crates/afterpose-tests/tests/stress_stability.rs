@@ -18,7 +18,9 @@ use afterpose::ik::{
     apply_look_at,
 };
 use afterpose::inertialize::{InertializerConfig, InertializerState, TransitionMode};
-use afterpose::math::{abs, cos, quat_from_axis_angle, quat_length_sq, sin, vec3_length};
+use afterpose::math::{
+    abs, cos, quat_from_axis_angle, quat_length_sq, sin, try_invert_mat3a, vec3_length,
+};
 use afterpose::spring_bone::{
     ColliderShape, ExternalForceInput, ProceduralWindConfig, SimSpace, SpringChainConfig,
     SpringColliderConfig, SpringRigBuilder, SpringRigState, step_spring_bones,
@@ -26,7 +28,7 @@ use afterpose::spring_bone::{
 use afterpose::{BoneAxis, CoordSystem, NoopDebugSink, Pose, Radians, SolverScratch};
 use afterpose_motion_matching::{
     MatcherConfig, MatcherState, SearchQuery, SearchScratch, TrajectoryPoint,
-    TrajectoryPredictorConfig, TrajectoryPredictorState, step_matcher,
+    TrajectoryPredictorConfig, TrajectoryPredictorState, try_step_matcher,
 };
 use afterpose_rapier3d::RapierSpatialQuery;
 use afterpose_tests::fixtures::{Humanoid64, build_synthetic_locomotion_db_27d};
@@ -187,6 +189,11 @@ fn generate_frames(rig: &Humanoid64, tx: SyncSender<Frame>) {
     let mut root_pos = Vec3::ZERO;
     let mut root_yaw = 0.0f32;
 
+    let mut advances = 0;
+    let mut hits = [0; 2];
+    let mut locks = [0; 2];
+    let mut cliff_releases = [0; 2];
+    let mut reached = [0; 3];
     for tick in 0..FRAMES {
         let dt = dt_schedule[(rng.next_u64() as usize) % dt_schedule.len()];
         sim_time += dt;
@@ -216,7 +223,8 @@ fn generate_frames(rig: &Humanoid64, tx: SyncSender<Frame>) {
         );
 
         // Move and tilt elevator beneath character (or drop away periodically for cliff-miss stress).
-        let elev_y = if (tick / 200) % 5 == 4 {
+        let cliff = (tick / 200) % 5 == 4;
+        let elev_y = if cliff {
             root_pos.y - 25.0 // sudden cliff drop
         } else {
             root_pos.y + 0.15 * sin(sim_time * 1.7)
@@ -246,14 +254,18 @@ fn generate_frames(rig: &Humanoid64, tx: SyncSender<Frame>) {
             raw_query[21 + h * 2] = d2[0];
             raw_query[22 + h * 2] = d2[1];
         }
-        let _ = step_matcher(
+        let previous = mm_state.current_frame();
+        try_step_matcher(
             &db,
             &mm_cfg,
             &mut mm_state,
             &SearchQuery::new(&raw_query),
             dt,
             &mut mm_scratch,
-        );
+        )
+        .unwrap();
+        let current = mm_state.current_frame().unwrap();
+        advances += usize::from(previous.is_some_and(|old| old != current));
 
         // Pose update + violent inertialization cuts.
         rig.sample_walk_locals(
@@ -286,7 +298,8 @@ fn generate_frames(rig: &Humanoid64, tx: SyncSender<Frame>) {
                 Some(tick % 19 < 11)
             },
         ];
-        let _ = step_foot_planting(
+        let previous = foot_state.foot_locks;
+        let plan = step_foot_planting(
             &rig.skeleton,
             &mut pose,
             &foot_cfg,
@@ -297,6 +310,15 @@ fn generate_frames(rig: &Humanoid64, tx: SyncSender<Frame>) {
             &mut NoopDebugSink,
         );
 
+        for (i, leg) in plan.legs.iter().enumerate() {
+            hits[i] += usize::from(leg.hit);
+            locks[i] += usize::from(leg.locked && !previous[i].locked);
+            if cliff {
+                assert!(!leg.hit && !leg.locked, "stale support at {tick}");
+                cliff_releases[i] += usize::from(previous[i].locked);
+            }
+        }
+
         // Mix dual-arm tree solves with single-arm FABRIK and CCD at extreme targets.
         let arm_target = root_pos
             + Vec3::new(
@@ -304,30 +326,40 @@ fn generate_frames(rig: &Humanoid64, tx: SyncSender<Frame>) {
                 rng.range(-1.0, 4.0),
                 rng.range(-4.0, 4.0),
             );
+        // Include reachable targets as well as extreme ones. Preserve the random stream.
+        let nearby = tick % 100 < 3;
         if tick % 10 == 0 {
-            let targets = [arm_target, 2.0 * root_pos - arm_target];
+            let targets = if nearby {
+                [rig.l_hand, rig.r_hand].map(|id| {
+                    Vec3::from(pose.model_lazy(&rig.skeleton, id).translation) + Vec3::Y * 0.04
+                })
+            } else {
+                [arm_target, 2.0 * root_pos - arm_target]
+            };
             let result =
                 apply_fabrik_tree(&rig.skeleton, &mut pose, &tree, &targets, &mut ik_scratch);
             assert!(
                 result.max_distance.is_finite(),
                 "invalid tree solve at {tick}"
             );
-        } else if tick % 2 == 0 {
-            apply_fabrik(
-                &rig.skeleton,
-                &mut pose,
-                arm_cfg,
-                arm_target,
-                &mut ik_scratch,
-            );
+            reached[2] += usize::from(result.reached);
         } else {
-            apply_ccd(
-                &rig.skeleton,
-                &mut pose,
-                arm_cfg,
-                arm_target,
-                &mut ik_scratch,
+            let target = if nearby {
+                Vec3::from(pose.model_lazy(&rig.skeleton, rig.l_hand).translation) + Vec3::Y * 0.005
+            } else {
+                arm_target
+            };
+            let solve = if tick % 2 == 0 {
+                apply_fabrik
+            } else {
+                apply_ccd
+            };
+            let result = solve(&rig.skeleton, &mut pose, arm_cfg, target, &mut ik_scratch);
+            assert!(
+                result.final_distance.is_finite(),
+                "invalid chain solve at {tick}"
             );
+            reached[tick % 2] += usize::from(result.reached && result.iterations > 0);
         }
 
         // Look-At sweeping violently around behind-head meridian.
@@ -342,14 +374,14 @@ fn generate_frames(rig: &Humanoid64, tx: SyncSender<Frame>) {
             apply_aim_ik_chain(&rig.skeleton, &mut pose, &joints, &aim),
             "aim failed at {tick}"
         );
-        let _ = apply_look_at(
+        assert!(apply_look_at(
             &rig.skeleton,
             &mut pose,
             &look_cfg,
             &mut look_state,
             look_target,
             dt,
-        );
+        ));
         apply_node_constraints(&rig.skeleton, &mut pose, &constraints);
         step_angular_velocity_limit(&rig.skeleton, &mut pose, &ang_cfg, &mut ang_state, dt);
         tx.send(Frame {
@@ -360,6 +392,20 @@ fn generate_frames(rig: &Humanoid64, tx: SyncSender<Frame>) {
         })
         .unwrap();
     }
+    assert!(advances > FRAMES / 3, "matcher advances: {advances}");
+    assert!(hits.iter().all(|&n| n > FRAMES / 4), "hits: {hits:?}");
+    assert!(
+        locks.iter().all(|&n| n > 100),
+        "lock transitions: {locks:?}"
+    );
+    assert!(
+        cliff_releases.iter().all(|&n| n > 0),
+        "cliff releases: {cliff_releases:?}"
+    );
+    assert!(
+        reached.iter().all(|&n| n > 0),
+        "FABRIK, CCD, tree successes: {reached:?}"
+    );
 }
 
 fn simulate_hair(
@@ -415,6 +461,7 @@ fn simulate_hair(
     for tick in 0..FRAMES {
         let mut frame = rx.recv().unwrap();
         assert_eq!(frame.tick, tick);
+        let previous_ticks = spring_state.sim_ticks;
         step_spring_bones(
             &rig.skeleton,
             &mut frame.pose,
@@ -434,6 +481,36 @@ fn simulate_hair(
                 .all(|n| n.curr_pos.is_finite() && n.prev_pos.is_finite()),
             "non-finite particle at {tick}"
         );
+        assert!(spring_state.initialized, "spring reset at {tick}");
+        assert_eq!(spring_state.prev_frame_root, frame.pose.root());
+        assert!(
+            spring_state.sim_ticks
+                >= previous_ticks + u64::from(frame.dt >= spring_cfg.substep().fixed_dt)
+        );
+        // Every local scale in this fixture is one. Remove the sampled root scale
+        // and shear before comparing particle distances, including dummy tips.
+        let unscale = try_invert_mat3a(spring_state.prev_root.matrix3).unwrap();
+        let mut states = &spring_state.nodes[..];
+        for (chain, space) in spring_cfg
+            .chains()
+            .iter()
+            .zip(&spring_state.prev_center_models)
+        {
+            let (nodes, rest) = states.split_at(chain.nodes.len());
+            states = rest;
+            for (node, sample) in chain.nodes.iter().zip(nodes) {
+                if let Some(parent) = node.parent_node {
+                    let segment = sample.curr_pos - nodes[parent].curr_pos;
+                    let length = vec3_length(unscale * space.transform_vector3(segment));
+                    let expected = vec3_length(node.local_child_offset);
+                    assert!(
+                        abs(length - expected) < 0.001,
+                        "segment at {tick} {:?}: {length} vs {expected}",
+                        node.bone
+                    );
+                }
+            }
+        }
         output(frame);
     }
     assert!(spring_state.sim_ticks > 0);
@@ -446,11 +523,7 @@ fn check_display_frame(rig: &Humanoid64, frame: Frame, inv_bind: &[Affine3A], sk
         max_scale,
         ..
     } = frame;
-    pose.finalize_rotations(&rig.skeleton);
-    pose.write_skin_matrices(&rig.skeleton, inv_bind, skin)
-        .unwrap();
-
-    // Check strict invariants every single frame!
+    // Finalization can hide invalid solver output by repairing the quaternion.
     for (i, t) in pose.locals().iter().enumerate() {
         assert!(
             t.is_finite(),
@@ -462,6 +535,9 @@ fn check_display_frame(rig: &Humanoid64, frame: Frame, inv_bind: &[Affine3A], sk
             "non-unit rotation at tick {tick} bone {i}: len_sq={len_sq}"
         );
     }
+    pose.finalize_rotations(&rig.skeleton);
+    pose.write_skin_matrices(&rig.skeleton, inv_bind, skin)
+        .unwrap();
     for (i, m) in skin.iter().enumerate() {
         assert!(
             m.is_finite(),

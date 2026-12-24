@@ -214,7 +214,8 @@ impl core::error::Error for PoseError {}
 ///
 /// Use the same [`Skeleton`] and its DFS indices throughout the lifetime of a pose.
 /// Direct indexed reads and writes can panic for an invalid [`BoneId`], including
-/// [`BoneId::NONE`]. FK refreshes require matching bone counts.
+/// [`BoneId::NONE`]. Indexed setters, [`Pose::finalize_rotations`] and FK refreshes
+/// require matching bone counts and panic before mutation on a mismatch.
 ///
 /// ## Dirty flags
 /// - A bone's `dirty_model_bits` entry is cleared **only** after its parent is clean and its own
@@ -231,7 +232,7 @@ pub struct Pose {
     model: Box<[Affine3A]>,
     dirty_model_bits: Box<[u64]>,
     dirty_local_bits: Box<[u64]>,
-    any_model_dirty: bool,
+    dirty_model_count: usize,
     /// Reusable scratch for upward ancestor walks during lazy/partial refresh (sized to `len`, 0 hot allocs).
     ancestor_scratch: Vec<u16>,
 }
@@ -248,7 +249,7 @@ impl Clone for Pose {
             model: self.model.clone(),
             dirty_model_bits: self.dirty_model_bits.clone(),
             dirty_local_bits: self.dirty_local_bits.clone(),
-            any_model_dirty: self.any_model_dirty,
+            dirty_model_count: self.dirty_model_count,
             ancestor_scratch,
         }
     }
@@ -277,7 +278,7 @@ impl Pose {
             .copy_from_slice(&snapshot.dirty_model_bits);
         self.dirty_local_bits
             .copy_from_slice(&snapshot.dirty_local_bits);
-        self.any_model_dirty = snapshot.any_model_dirty;
+        self.dirty_model_count = snapshot.dirty_model_count;
         self.ancestor_scratch.clear();
     }
 
@@ -291,7 +292,7 @@ impl Pose {
             model: skeleton.rest_models().to_vec().into_boxed_slice(),
             dirty_model_bits: vec![0u64; words].into_boxed_slice(),
             dirty_local_bits: vec![0u64; words].into_boxed_slice(),
-            any_model_dirty: false,
+            dirty_model_count: 0,
             ancestor_scratch: Vec::with_capacity(n),
         }
     }
@@ -322,26 +323,28 @@ impl Pose {
         self.mark_all_model_dirty();
     }
 
-    /// Add a finite world displacement to the root and every synchronized model.
-    /// Dirty models inherit the new origin when refreshed. Local edits are preserved.
+    /// Add a world displacement to the root, preserving locals and writeback flags.
+    /// Invalidates every model so FK evaluates from the rebased root with the same
+    /// rounding regardless of which bones were cached. Zero or non-finite displacements
+    /// and sums that would make the root translation non-finite leave the pose unchanged.
     pub fn shift_origin(&mut self, delta: Vec3) {
         if !delta.is_finite() || delta == Vec3::ZERO {
             return;
         }
-        let delta = Vec3A::from(delta);
-        self.root.translation += delta;
-        for i in 0..self.len() {
-            if !self.is_model_dirty_idx(i) {
-                self.model[i].translation += delta;
-            }
+        let translation = self.root.translation + Vec3A::from(delta);
+        if translation.is_finite() {
+            self.root.translation = translation;
+            self.mark_all_model_dirty();
         }
     }
 
     /// Gather one local per DFS handle directly from the host, clearing writeback flags
     /// and invalidating FK. Supply finite transforms with unit rotations.
+    /// If the callback panics, all locals and models remain marked dirty.
     pub fn reset_from_fn(&mut self, root: Affine3A, mut f: impl FnMut(BoneId) -> Transform) {
         self.root = root;
         self.mark_all_model_dirty();
+        self.mark_all_local_dirty();
         for (i, local) in self.local.iter_mut().enumerate() {
             *local = f(BoneId(i as u16));
         }
@@ -400,6 +403,8 @@ impl Pose {
     /// Writes a bone's local transform and marks its entire DFS subtree dirty in O(subtree / 64).
     #[inline]
     pub fn set_local(&mut self, skeleton: &Skeleton, bone: BoneId, transform: Transform) {
+        assert_eq!(self.len(), skeleton.len());
+        assert!(bone.index() < self.len());
         self.local[bone.index()] = transform;
         self.set_local_dirty_bit(bone.index());
         self.mark_subtree_model_dirty(skeleton, bone);
@@ -408,6 +413,8 @@ impl Pose {
     /// Writes only a bone's local rotation (normalized by caller or [`Pose::finalize_rotations`]).
     #[inline]
     pub fn set_local_rotation(&mut self, skeleton: &Skeleton, bone: BoneId, rotation: Quat) {
+        assert_eq!(self.len(), skeleton.len());
+        assert!(bone.index() < self.len());
         self.local[bone.index()].rotation = rotation;
         self.set_local_dirty_bit(bone.index());
         self.mark_subtree_model_dirty(skeleton, bone);
@@ -450,6 +457,8 @@ impl Pose {
     /// Writes only a bone's local translation.
     #[inline]
     pub fn set_local_translation(&mut self, skeleton: &Skeleton, bone: BoneId, translation: Vec3) {
+        assert_eq!(self.len(), skeleton.len());
+        assert!(bone.index() < self.len());
         self.local[bone.index()].translation = translation;
         self.set_local_dirty_bit(bone.index());
         self.mark_subtree_model_dirty(skeleton, bone);
@@ -467,6 +476,8 @@ impl Pose {
         local: Transform,
         model: Affine3A,
     ) {
+        assert_eq!(self.len(), skeleton.len());
+        assert!(bone.index() < self.len());
         let idx = bone.index();
         self.local[idx] = local;
         self.model[idx] = model;
@@ -534,9 +545,9 @@ impl Pose {
         self.model[bone.index()]
     }
 
-    /// Borrow the full model cache in DFS order if synchronized, without running FK.
+    /// Borrow the full model cache in DFS order if synchronized. This check takes O(1) time.
     pub fn models_if_synced(&self) -> Option<&[Affine3A]> {
-        if self.any_model_dirty {
+        if self.dirty_model_count != 0 {
             None
         } else {
             Some(&self.model)
@@ -553,7 +564,7 @@ impl Pose {
     /// counts differ.
     pub fn refresh_all(&mut self, skeleton: &Skeleton) {
         assert_eq!(skeleton.len(), self.len());
-        if !self.any_model_dirty {
+        if self.dirty_model_count == 0 {
             return;
         }
         let n = self.len();
@@ -570,7 +581,7 @@ impl Pose {
                 self.clear_model_dirty_bit(i);
             }
         }
-        self.any_model_dirty = false;
+        debug_assert_eq!(self.dirty_model_count, 0);
     }
 
     /// Refreshes `root` and all its DFS descendants `[root, subtree_end(root))`.
@@ -578,7 +589,7 @@ impl Pose {
     /// Panics if the skeleton and pose lengths differ.
     pub fn refresh_subtree(&mut self, skeleton: &Skeleton, root: BoneId) {
         assert_eq!(skeleton.len(), self.len());
-        if !self.any_model_dirty || root.index() >= self.local.len() {
+        if self.dirty_model_count == 0 || root.index() >= self.local.len() {
             return;
         }
         let end = skeleton.subtree_end(root).min(self.local.len());
@@ -591,7 +602,7 @@ impl Pose {
     /// and invalid starts do nothing. A skeleton length mismatch panics.
     pub fn refresh_range(&mut self, skeleton: &Skeleton, from: BoneId, to_inclusive: BoneId) {
         assert_eq!(skeleton.len(), self.len());
-        if !self.any_model_dirty || from.index() >= self.local.len() {
+        if self.dirty_model_count == 0 || from.index() >= self.local.len() {
             return;
         }
         let start = from.index();
@@ -606,8 +617,8 @@ impl Pose {
     /// Normalizes every dirty local rotation quaternion (defends downstream engines such as
     /// Bevy `Dir3` / Avian from drifted non-unit quaternions) and marks affected subtrees dirty.
     pub fn finalize_rotations(&mut self, skeleton: &Skeleton) {
-        let n = self.local.len().min(skeleton.len());
-        for i in 0..n {
+        assert_eq!(self.len(), skeleton.len());
+        for i in 0..self.len() {
             if self.is_local_dirty_idx(i) {
                 let norm = quat_normalize(self.local[i].rotation);
                 if norm != self.local[i].rotation {
@@ -743,10 +754,6 @@ impl Pose {
                 self.clear_model_dirty_bit(i);
             }
         }
-        // Only clear `any_model_dirty` if all dirty words are now zero.
-        if self.dirty_model_bits.iter().all(|&w| w == 0) {
-            self.any_model_dirty = false;
-        }
     }
 
     fn refresh_ancestors_inclusive(&mut self, skeleton: &Skeleton, bone: BoneId) {
@@ -768,9 +775,6 @@ impl Pose {
             };
             self.clear_model_dirty_bit(i);
         }
-        if self.dirty_model_bits.iter().all(|&w| w == 0) {
-            self.any_model_dirty = false;
-        }
     }
 
     #[inline]
@@ -790,12 +794,16 @@ impl Pose {
 
     #[inline]
     fn clear_model_dirty_bit(&mut self, idx: usize) {
-        self.dirty_model_bits[idx >> 6] &= !(1u64 << (idx & 63));
+        let word = &mut self.dirty_model_bits[idx >> 6];
+        let mask = 1u64 << (idx & 63);
+        self.dirty_model_count -= usize::from(*word & mask != 0);
+        *word &= !mask;
     }
 
     fn mark_all_model_dirty(&mut self) {
         let n = self.local.len();
-        self.mark_range_model_dirty(0, n);
+        set_bit_range(&mut self.dirty_model_bits, 0, n);
+        self.dirty_model_count = n;
     }
 
     fn mark_all_local_dirty(&mut self) {
@@ -812,17 +820,20 @@ impl Pose {
 
     #[inline]
     fn mark_range_model_dirty(&mut self, start: usize, end: usize) {
-        if start < end {
-            set_bit_range(&mut self.dirty_model_bits, start, end);
-            self.any_model_dirty = true;
-        }
+        self.dirty_model_count += set_bit_range(&mut self.dirty_model_bits, start, end);
     }
 }
 
 #[inline]
-fn set_bit_range(words: &mut [u64], start: usize, end: usize) {
+fn set_bit_range(words: &mut [u64], start: usize, end: usize) -> usize {
+    // Count only transitions, including when edited subtrees overlap.
+    fn mark(word: &mut u64, mask: u64) -> usize {
+        let added = (mask & !*word).count_ones();
+        *word |= mask;
+        added as usize
+    }
     if start >= end {
-        return;
+        return 0;
     }
     let first_word = start >> 6;
     let last_word = (end - 1) >> 6;
@@ -830,13 +841,13 @@ fn set_bit_range(words: &mut [u64], start: usize, end: usize) {
     let last_shift = (64 - (end & 63)) & 63;
     let last_mask = u64::MAX >> last_shift;
     if first_word == last_word {
-        words[first_word] |= first_mask & last_mask;
+        mark(&mut words[first_word], first_mask & last_mask)
     } else {
-        words[first_word] |= first_mask;
+        let mut added = mark(&mut words[first_word], first_mask);
         for w in &mut words[(first_word + 1)..last_word] {
-            *w = u64::MAX;
+            added += mark(w, u64::MAX);
         }
-        words[last_word] |= last_mask;
+        added + mark(&mut words[last_word], last_mask)
     }
 }
 
@@ -867,7 +878,7 @@ impl Iterator for DirtyBitIter {
 
 /// Reusable scratch buffer for multi-joint IK solvers (FABRIK, CCD, tree IK) ensuring
 /// zero per-frame heap allocations on hot solve paths.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub struct SolverScratch {
     /// DFS handles in solver traversal order.
     pub chain: Vec<BoneId>,
@@ -883,6 +894,25 @@ pub struct SolverScratch {
     pub input_locals: Vec<Quat>,
     /// Temporary quaternion storage reused for the input to a solver sweep.
     pub rest_globals: Vec<Quat>,
+}
+
+impl Clone for SolverScratch {
+    fn clone(&self) -> Self {
+        fn copy_reserved<T: Copy>(source: &Vec<T>) -> Vec<T> {
+            let mut copy = Vec::with_capacity(source.capacity());
+            copy.extend_from_slice(source);
+            copy
+        }
+        Self {
+            chain: copy_reserved(&self.chain),
+            positions: copy_reserved(&self.positions),
+            rotations: copy_reserved(&self.rotations),
+            lengths: copy_reserved(&self.lengths),
+            forward_axes: copy_reserved(&self.forward_axes),
+            input_locals: copy_reserved(&self.input_locals),
+            rest_globals: copy_reserved(&self.rest_globals),
+        }
+    }
 }
 
 impl SolverScratch {
@@ -944,11 +974,11 @@ mod tests {
             assert_eq!(dst.local, src.local);
             assert_eq!(dst.dirty_model_bits, src.dirty_model_bits);
             assert_eq!(dst.dirty_local_bits, src.dirty_local_bits);
-            assert!(dst.any_model_dirty);
+            assert_eq!(dst.dirty_model_count, 1);
         }
         src.refresh_all(&rig);
         dst.copy_from(&src);
-        assert!(!dst.any_model_dirty);
+        assert_eq!(dst.dirty_model_count, 0);
         dst.clone_from(&Pose::from_rest(&roots(1)));
         assert_eq!(dst.len(), 1);
     }
@@ -977,7 +1007,7 @@ mod tests {
                 }))
                 .is_err()
             );
-            assert!(pose.any_model_dirty && pose.is_model_dirty(BoneId(1)));
+            assert!(pose.dirty_model_count == 2 && pose.is_model_dirty(BoneId(1)));
         }
         pose.refresh_all(&rig);
         assert_eq!(pose.model[1], pose.root);

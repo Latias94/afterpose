@@ -2,13 +2,13 @@
 
 **Engine-agnostic, asset-format-agnostic, `#![no_std]` + `alloc` character skeletal pose post-processing pipeline in pure Rust.**
 
-`afterpose` sits in the *"last mile"* between upstream animation sampling/blending and downstream GPU skinning matrix generation. It is built for games, simulations, and custom engines that demand deterministic rollback safety, zero per-frame heap allocations, `#![forbid(unsafe_code)]`, and clean decoupling from any game engine, physics engine, or file format.
+`afterpose` processes sampled animation before skinning. It provides rollback state, reusable solver buffers and a physics query interface so the host controls animation sampling, collision detection and rendering.
 
 [![CI](https://github.com/Latias94/afterpose/actions/workflows/ci.yml/badge.svg)](https://github.com/Latias94/afterpose/actions/workflows/ci.yml)
 [![Crates.io](https://img.shields.io/crates/v/afterpose.svg)](https://crates.io/crates/afterpose)
 [![docs.rs](https://docs.rs/afterpose/badge.svg)](https://docs.rs/afterpose)
 [![Docs & Live Sandbox](https://img.shields.io/badge/docs%20%26%20sandbox-latias94.github.io-0891b2.svg)](https://latias94.github.io/afterpose/)
-[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](https://github.com/Latias94/afterpose/blob/main/README.md#license)
 
 The [Host Engine Integration Guide](https://latias94.github.io/afterpose/tutorials/host-engine-integration/) shows how to gather ECS transforms directly, write skinning palettes in each mesh's glTF joint order, rebase a floating origin and feed nearby scene colliders to Spring Bone.
 
@@ -16,11 +16,10 @@ The [Host Engine Integration Guide](https://latias94.github.io/afterpose/tutoria
 
 ## Core Design Pillars
 
-- **Minimal dependencies & maximum portability**: Core crates depend only on [`glam`](https://crates.io/crates/glam) `0.34` (`f32`) plus optional `libm`, `serde`, `bytemuck`, and `mint`. Supports **Stable Rust** (`edition = "2024"`, core MSRV `1.85`), **WebAssembly** (`wasm32-unknown-unknown`, scalar and `+simd128`), and **`#![no_std]` + `alloc`** with **`#![forbid(unsafe_code)]`**.
-- **Host-friendly SIMD & cross-ISA determinism**: Core crates **never** enable `glam/scalar-math`, `glam/libm`, or nightly `glam/core-simd`, preserving your host renderer's 16-byte SIMD alignment (`Affine3A`, `Vec3A`). With the `deterministic` (`libm`) feature enabled, all transcendentals and cross-ISA diverging operations (FMA, quaternion ops, matrix inverse) are routed through `afterpose::math`, with software deadzones preventing subnormal FTZ/DAZ drift.
-- **Rollback-first architecture**: Zero random-hash containers (`HashMap`/`HashSet`) in core runtime; skeletons use dense DFS pre-order `u16` `BoneId` slices with Nested Set `subtree_end` bounds for O(subtree) incremental FK updates. Immutable `Config` is strictly separated from `Clone + PartialEq + Serialize/Deserialize` runtime `State` with in-place zero-allocation `copy_from`.
-- **Zero-allocation hot paths**: Verified with a strict thread-local counting `GlobalAlloc` integration test asserting **0 heap allocations** across every solver in the full single-frame pipeline.
-- **Physics-engine decoupling**: Ground probing uses a minimal [`SpatialQuery`](crates/afterpose/src/spatial_query.rs) trait (raycast, optional sphere-cast with explicit `Unsupported` vs `Miss`, and `CarrierId` transforms for moving/tilting platforms) plus [`RecordedSpatialQuery`](crates/afterpose/src/spatial_query.rs) for deterministic replays.
+- **Portable math.** The core crates use `glam` 0.34 with optional `libm` and support `no_std` with `alloc`. They preserve the host's SIMD layout without requiring `glam/scalar-math` or nightly `glam/core-simd`.
+- **Incremental FK.** Each `BoneId` indexes a depth-first pre-order array. A local edit invalidates one contiguous subtree. A floating-origin shift invalidates every model so the next FK pass rounds consistently from the new root.
+- **Rollback.** Keep immutable rig data shared and restore per-character histories in place. Supply ground queries through [`SpatialQuery`](https://github.com/Latias94/afterpose/blob/main/crates/afterpose/src/spatial_query.rs) or replay hits and carrier transforms with `RecordedSpatialQuery`.
+- **Allocation checks.** A thread-local counting allocator checks the [tested frame paths](https://github.com/Latias94/afterpose/blob/main/crates/afterpose-tests/tests/zero_alloc.rs) after rig construction and scratch reservation.
 
 ---
 
@@ -30,11 +29,13 @@ The minimum supported Rust version (MSRV) is **1.85** for `afterpose` and `after
 
 | Crate | Description | `no_std` | `forbid(unsafe)` |
 |---|---|:---:|:---:|
-| [`afterpose`](crates/afterpose) | Core skeletal pose post-processing pipeline: Skeleton/Pose/FK, Spring Damper, Pose Inertialization (`Spring` & `DeadBlend`), Two-Bone/Aim/Look-At/FABRIK/Tree-FABRIK/CCD IK, Full-Body Coupling, Node Constraints (`VRMC_node_constraint`), Unified Spring Bone Physics, Bipedal Foot-Planting IK, Angular Velocity Limiter, and `PosePipeline`. | Yes (`alloc`) | Yes |
-| [`afterpose-motion-matching`](crates/afterpose-motion-matching) | Standalone deterministic Motion Matching: seconds-based `FeatureSchema`, shared multi-DB isotropic `NormalizationSet`, clip-aligned 2-level 64/16 `AabbIndex` with `BlockTransition` and tag bitmasks, exact optimality under negative continuing bias, white-box `CostBreakdown`, spring `TrajectoryPredictor`, and Tier 1 rollback `MatcherState`. | Yes (`alloc`) | Yes |
-| [`afterpose-rapier3d`](crates/afterpose-rapier3d) | Thin, zero-allocation [`SpatialQuery`](crates/afterpose/src/spatial_query.rs) bridge for [`rapier3d`](https://crates.io/crates/rapier3d) `0.36` with deterministic equal-distance tie-breaking, exact initial-penetration contact recovery, and generation-validated `CarrierId` tracking for moving/tilting platforms. | `std` | Yes |
-| [`afterpose-sandbox`](crates/afterpose-sandbox) | Cross-platform (`Native` + `wasm32-unknown-unknown`) interactive 3D visual debugger built with `wgpu 30`, `winit 0.30`, and `egui 0.38`, featuring 7 interactive scenes, `DebugSink` gizmos, offscreen Retina PNG capture, and `.glb`/`.gltf` skeleton drag-and-drop preview. | `std` | Yes |
-| [`afterpose-tests`](crates/afterpose-tests) | Cross-crate integration harness: end-to-end 7-stage pipeline with live Rapier elevator, 60-tick rollback bit-exactness, deterministic bit-hash stability, and strict `GlobalAlloc` zero-allocation verification. | `std` | Tests only |
+| [`afterpose`](https://github.com/Latias94/afterpose/tree/main/crates/afterpose) | Core skeletal pose post-processing pipeline: Skeleton/Pose/FK, Spring Damper, Pose Inertialization (`Spring` & `DeadBlend`), Two-Bone/Aim/Look-At/FABRIK/Tree-FABRIK/CCD IK, Full-Body Coupling, Node Constraints (`VRMC_node_constraint`), Unified Spring Bone Physics, Bipedal Foot-Planting IK, Angular Velocity Limiter, and `PosePipeline`. | Yes (`alloc`) | Yes |
+| [`afterpose-motion-matching`](https://github.com/Latias94/afterpose/tree/main/crates/afterpose-motion-matching) | Standalone deterministic Motion Matching: seconds-based `FeatureSchema`, shared multi-DB isotropic `NormalizationSet`, clip-aligned 2-level 64/16 `AabbIndex` with `BlockTransition` and tag bitmasks, exact optimality under negative continuing bias, white-box `CostBreakdown`, spring `TrajectoryPredictor`, and Tier 1 rollback `MatcherState`. | Yes (`alloc`) | Yes |
+| [`afterpose-rapier3d`](https://github.com/Latias94/afterpose/tree/main/crates/afterpose-rapier3d) | [`SpatialQuery`](https://github.com/Latias94/afterpose/blob/main/crates/afterpose/src/spatial_query.rs) bridge for [`rapier3d`](https://crates.io/crates/rapier3d) `0.36` with deterministic equal-distance tie-breaking, surface witnesses, and generation-validated `CarrierId` tracking for moving/tilting platforms. | `std` | Yes |
+| [`afterpose-sandbox`](https://github.com/Latias94/afterpose/tree/main/crates/afterpose-sandbox) | Cross-platform (`Native` + `wasm32-unknown-unknown`) interactive 3D visual debugger built with `wgpu 30`, `winit 0.30`, and `egui 0.38`, featuring 7 interactive scenes, `DebugSink` gizmos, offscreen Retina PNG capture, and `.glb`/`.gltf` skeleton drag-and-drop preview. | `std` | Yes |
+| [`afterpose-tests`](https://github.com/Latias94/afterpose/tree/main/crates/afterpose-tests) | Cross-crate tests for the seven-stage pipeline, rollback on a moving Rapier elevator, allocation counts and stress stability. | `std` | Tests only |
+
+`afterpose-rapier3d` streams filtered BVH candidates without heap allocation. Ray and sphere casts against `Ball`, `Capsule` and `HalfSpace` use analytic intersections, including initial penetration. `Cuboid` initial contacts are also analytic. Other paths, including separated sphere sweeps against cuboids, can invoke allocating Parry routines. Custom filters and dispatchers have their own allocation costs.
 
 ---
 
@@ -44,8 +45,8 @@ The minimum supported Rust version (MSRV) is **1.85** for `afterpose` and `after
 |---|:---:|---|
 | `std` | Yes | Uses `std` math backend unless `libm` / `deterministic` is also enabled. |
 | `libm` | No | Routes all transcendentals through pure-Rust `libm` (enables `#![no_std]`). |
-| `deterministic` | No | Enables `libm` and guarantees cross-OS / cross-ISA bit-reproducible math. |
-| `serde` | No | Validated `Serialize` / `Deserialize` DTOs for configs, skeletons, and rollback snapshots. |
+| `deterministic` | No | Enables `libm` for cross-platform replay under the conditions below. |
+| `serde` | No | Serialize and deserialize supported configs and snapshots. Validation depends on the type. |
 | `bytemuck` | No | Zero-copy `Pod` / `Zeroable` for 48-byte `#[repr(C, align(16))]` `Transform`. |
 | `mint` | No | Interoperability conversions with `mint` math types. |
 
@@ -53,6 +54,16 @@ The minimum supported Rust version (MSRV) is **1.85** for `afterpose` and `after
 > ```toml
 > afterpose = { version = "0.1", default-features = false, features = ["deterministic", "serde"] }
 > ```
+
+### Replay and snapshot contracts
+
+For bitwise Tier 1 replay across x86-64, AArch64 and wasm32, enable `deterministic` on the core crates you use. Use identical versions, settings, initial histories, input bits, time steps and stage order. Supply valid finite inputs within each solver's documented domain, including unit rotations. Use normal values or zero for inputs and keep intermediate results finite and free of subnormal values. Use IEEE 754 round-to-nearest, ties-to-even, with gradual underflow, no fast math, no forced FMA contraction and no flush-to-zero or denormals-are-zero modes. The default `std` backend alone makes no cross-platform bitwise guarantee.
+
+Host sampling and live physics are external inputs. Replay identical query results, including moving carrier transforms. Use deterministic IK initialization or restore warm-start data. Keep display springs out of intermediate rollback ticks.
+
+Serde rebuilds `Skeleton` from validated rest data and requires canonical DFS indices. Validation is type-specific. For example, `FootPlantingState` checks its history on import, while `FootPlantingConfig` uses derived deserialization. A decoded config can still be incompatible with a particular rig. Call `config.is_valid_for(&skeleton)` on the decoded `FootPlantingConfig` before using imported foot settings and use the relevant builders for rig-dependent data.
+
+The [steady-stance test](https://github.com/Latias94/afterpose/blob/main/crates/afterpose-tests/tests/full_pipeline.rs) repeats a 60-tick run and checks final and rolling skin hashes against golden values with `deterministic`. It restores the state after 20 ticks and compares the remaining 40 ticks against the Tier 1 reference, including local transform bytes and skin matrix bits. A separate 120-tick run uses clip contact bits to check release and re-lock on both feet.
 
 ---
 
@@ -165,7 +176,7 @@ cargo check -p afterpose-sandbox --target wasm32-unknown-unknown
 
 ## Benchmarks & Stress Testing
 
-Criterion microbenchmarks and a 10,000-frame adversarial stability stress test live in [`crates/afterpose-tests`](crates/afterpose-tests):
+Criterion microbenchmarks and a 10,000-frame adversarial stability stress test live in [`crates/afterpose-tests`](https://github.com/Latias94/afterpose/tree/main/crates/afterpose-tests):
 
 ```bash
 # Run 64-bone solver & 100-character crowd benchmarks (deterministic / libm backend)
@@ -236,7 +247,7 @@ RUSTFLAGS="-C target-feature=+simd128" cargo check -p afterpose-motion-matching 
 
 ## Architecture & Acknowledgments
 
-Design notes, mathematical derivations, singularity guards, and cross-ISA determinism proofs are documented in [`ARCHITECTURE_RESEARCH.md`](ARCHITECTURE_RESEARCH.md).
+Design notes, mathematical derivations, singularity guards, and cross-ISA determinism notes are documented in [`ARCHITECTURE_RESEARCH.md`](https://github.com/Latias94/afterpose/blob/main/ARCHITECTURE_RESEARCH.md).
 
 `afterpose` is a clean-room pure Rust design inspired by mathematical formulations and public specifications from the open-source animation community, including:
 - **ozz-animation** (MIT) — analytical two-bone softening & aim IK math
@@ -250,7 +261,7 @@ Design notes, mathematical derivations, singularity guards, and cross-ISA determ
 
 Dual-licensed under either of:
 
-- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or <https://www.apache.org/licenses/LICENSE-2.0>)
-- MIT license ([LICENSE-MIT](LICENSE-MIT) or <https://opensource.org/licenses/MIT>)
+- Apache License, Version 2.0 ([LICENSE-APACHE](https://github.com/Latias94/afterpose/blob/main/LICENSE-APACHE) or <https://www.apache.org/licenses/LICENSE-2.0>)
+- MIT license ([LICENSE-MIT](https://github.com/Latias94/afterpose/blob/main/LICENSE-MIT) or <https://opensource.org/licenses/MIT>)
 
 at your option.

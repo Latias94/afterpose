@@ -20,10 +20,10 @@ with (ROOT / "clippy.toml").open("rb") as config:
 FORBIDDEN_SRC = [
     (re.compile(r"\b(?:HashMap|HashSet)\b"), "Random-hash containers forbidden in core crates"),
     (re.compile(r"\bunsafe\b"), "Core crates forbid unsafe code"),
-    (re.compile(r"(?:\.|::)\s*mul_add\s*\("), "FMA mul_add diverges across ISAs"),
+    (re.compile(r"(?:\.|::)\s*(?:r#)?mul_add\b"), "FMA mul_add diverges across ISAs"),
     (re.compile(r"(?:\.|::)\s*(?:r#)?recip\b"), "Use explicit division for cross-ISA consistency"),
     (re.compile(r"\b(?:RSqrt|rsqrt)\w*"), "Approximate rsqrt diverges across ISAs"),
-    *[(re.compile(r"::\s*" + re.escape(method.split("::")[-1]) + r"\b"),
+    *[(re.compile(r"::\s*(?:r#)?" + re.escape(method.split("::")[-1]) + r"\b"),
        f"Use math::quat_from_axis_angle in place of {method}") for method in CORE_METHODS],
 ]
 
@@ -52,7 +52,7 @@ def forbidden_features(manifest: dict, workspace_deps: dict | None = None) -> se
 
 
 # Mask comments and literals before counting delimiters. Keep line numbers intact.
-TOKEN = re.compile(r'''//[^\n]*|/\*|\br(?P<hash>\#*)".*?"(?P=hash)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])' ''', re.S | re.X)
+TOKEN = re.compile(r'''//[^\n]*|/\*|\b[bc]?r(?P<hash>\#*)".*?"(?P=hash)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])' ''', re.S | re.X)
 COMMENT = re.compile(r"/\*|\*/")
 TEST = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
 DELIMITER = re.compile(r"[()\[\]{};]")
@@ -116,15 +116,20 @@ def self_test() -> None:
     #[cfg(test)] mod tests { fn t() { unsafe { f32::recip(x); } let text = "}"; } }
     #[cfg(test)] fn test() { let blob = r#"{"#; }
     fn ok() { let msg = "HashMap"; }
+    let _ = br#"HashSet " // unsafe"#;
+    let _ = cr##"HashMap "# // f32::mul_add"##;
+    x.r#mul_add_extra(); Quat::r#from_rotation_xyz(); f32::mul_add2();
     '''
     assert not any(p.search(production_code(prefix)) for p, _ in FORBIDDEN_SRC)
     for examples, (pattern, _) in zip([
         ["HashMap", "HashSet"], ["unsafe {", "unsafe fn", "unsafe impl", "unsafe trait"],
-        ["a.mul_add(", "f32::mul_add("],
+        ["a.mul_add(", "f32::mul_add(", "(f32::mul_add)", "let f = f32::mul_add;",
+         "x.r#mul_add(y, z)", "f32::r#mul_add", 'br#"a " // b"#; x.mul_add(y, z);',
+         'cr##"a "# // b"##; let f = f32::mul_add;'],
         ["x.recip(", "f32::recip(", "::recip(", "x.\nrecip (", "(f32::recip)",
          "let f = f32::recip;", "f64::r#recip", "x.r#recip()"],
         ["rsqrt(", "RSqrt("],
-        *[[f"Quat::from_rotation_{axis}("] for axis in "xyz"],
+        *[[f"Quat::from_rotation_{axis}(", f"Quat::r#from_rotation_{axis}"] for axis in "xyz"],
     ], FORBIDDEN_SRC, strict=True):
         for example in examples:
             assert pattern.search(production_code(prefix + example)), example

@@ -109,6 +109,43 @@ impl JointLimit {
         matches!(self, Self::None)
     }
 
+    // Twist can remain free even when a limit fixes the forward direction.
+    pub(crate) fn locks_direction(&self) -> bool {
+        match *self {
+            Self::Hinge {
+                min_angle,
+                max_angle,
+                ..
+            } => min_angle == max_angle,
+            Self::Cone { max_angle, .. }
+            | Self::SwingTwist {
+                swing: SwingLimit::Cone { max_angle },
+                ..
+            } => max_angle.get() <= 0.,
+            Self::Spherical {
+                max_pitch, max_yaw, ..
+            } => max_pitch.get() <= 0. && max_yaw.get() <= 0.,
+            Self::EllipticalCone {
+                min_x,
+                max_x,
+                min_z,
+                max_z,
+                ..
+            }
+            | Self::SwingTwist {
+                swing:
+                    SwingLimit::EllipticalCone {
+                        min_x,
+                        max_x,
+                        min_z,
+                        max_z,
+                    },
+                ..
+            } => [min_x, max_x, min_z, max_z].iter().all(|a| a.get() <= 0.),
+            _ => false,
+        }
+    }
+
     /// Normalized limit orientation, with identity for [`Self::None`] or a degenerate frame.
     #[inline]
     pub fn local_frame(&self) -> Quat {
@@ -207,15 +244,24 @@ impl JointLimit {
         if let Self::Hinge {
             min_angle,
             max_angle,
-            local_frame,
+            ..
         } = *self
         {
             // At -Y the direction alone cannot distinguish an X half-turn
             // from a Z half-turn. Rebuild the rotation about the hinge itself.
-            let frame = quat_mul(Self::canonical_axis_rotation(unit_axis), local_frame);
+            let alignment = Self::canonical_axis_rotation(unit_axis);
+            let local = self.local_frame();
+            let frame = quat_mul(alignment, local);
             let dir = quat_mul_vec3(frame.conjugate(), quat_mul_vec3(delta, unit_axis));
             let angle = hinge_angle(dir, min_angle.get(), max_angle.get(), handedness);
-            return quat_from_axis_angle(quat_mul_vec3(frame, Vec3::X), angle);
+            // Pure roll changes the hinge axis but leaves its zero direction
+            // intact. Preserve the direct axis-angle path and its rounding.
+            if local.x == 0.0 && local.z == 0.0 {
+                return quat_from_axis_angle(quat_mul_vec3(frame, Vec3::X), angle);
+            }
+            // A tilted frame also defines a new zero direction.
+            let bend = quat_from_axis_angle(Vec3::X, angle);
+            return quat_normalize(quat_mul(quat_mul(frame, bend), alignment.conjugate()));
         }
         let (swing, twist) = swing_twist_decompose(delta, unit_axis);
 
@@ -525,6 +571,30 @@ fn clamp_twist_about_axis(
 mod tests {
     use super::*;
     use crate::math::{cos, sin, vec3_length};
+
+    #[test]
+    fn rotated_hinge_direction_and_rotation_share_zero_and_axis() {
+        let axis = crate::math::vec3_normalize(Vec3::new(1., 2., -1.));
+        let hinge = JointLimit::Hinge {
+            min_angle: Radians(-0.3),
+            max_angle: Radians(1.1),
+            local_frame: quat_from_axis_angle(Vec3::new(1., 2., 3.), 0.8),
+        };
+        for hand in [Handedness::RightHanded, Handedness::LeftHanded] {
+            for angle in [-1.7, 0., 0.6, 2.] {
+                let q = quat_from_axis_angle(Vec3::Z, angle);
+                let clamped = hinge.clamp_rotation(q, axis, hand);
+                let dir = hinge.clamp_direction(quat_mul_vec3(q, axis), axis, hand);
+                assert!(crate::math::vec3_length(quat_mul_vec3(clamped, axis) - dir) < 2e-6);
+                assert!(
+                    crate::math::quat_angle_between(
+                        clamped,
+                        hinge.clamp_rotation(clamped, axis, hand)
+                    ) < 2e-6
+                );
+            }
+        }
+    }
 
     #[test]
     fn eccentric_ellipse_projection_is_feasible_closest_and_idempotent() {

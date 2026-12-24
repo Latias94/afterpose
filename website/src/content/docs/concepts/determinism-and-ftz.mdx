@@ -21,7 +21,9 @@ Flush-to-zero (FTZ) discards subnormal results. Denormals-are-zero (DAZ) treats 
 
 ## Verify a complete frame
 
-The [full pipeline test](https://github.com/Latias94/afterpose/blob/main/crates/afterpose-tests/tests/full_pipeline.rs) runs 60 canonical ticks. It hashes each tick's Tier 1 output into a 60-tick rolling FNV-1a digest (**`0x39F2D3D1FE47B3B6`**) and hashes the final skin matrices in column order, mapping signed zero to positive zero and consuming little-endian bytes (**`0x8403F747CD63461F`**). These deterministic golden values identify this fixture and dependency set.
+The [full pipeline test](https://github.com/Latias94/afterpose/blob/main/crates/afterpose-tests/tests/full_pipeline.rs) runs 60 ticks. Both FNV-1a golden hashes cover the `Canonical` skinning output **including Stage 7**. The rolling hash `0x39F2D3D1FE47B3B6` accumulates all 60 palettes. The final hash `0x8403F747CD63461F` covers only the last palette. The test reads matrices in column order, normalizes signed zero and hashes little-endian bytes.
+
+Tier 1 rollback parity is checked separately against per-tick gameplay checkpoints captured before springs. Replay skips Stage 7 and compares the gameplay pose and solver histories at that boundary.
 
 ```bash
 python3 scripts/check_determinism_hygiene.py

@@ -8,9 +8,10 @@ use core::f32::consts::PI;
 use glam::{Quat, Vec3};
 
 use super::affine::{
-    vec3_cross, vec3_dot, vec3_length, vec3_length_sq, vec3_normalize, vec3_normalize_checked,
+    cross_wide, vec3_cross, vec3_deadzone, vec3_dot, vec3_length, vec3_length_sq, vec3_normalize,
+    vec3_normalize_checked,
 };
-use super::scalar::{EPS, EPS_SQ, abs, acos, atan2, clamp, sin, sin_cos, sqrt};
+use super::scalar::{EPS, EPS_SQ, abs, acos, atan2, clamp, sin, sin_cos, sqrt, sqrt_f64};
 
 /// Tie-breaking threshold for near-orthogonal quaternion dot products in slerp/hemisphere alignment.
 const DOT_TIE_EPS: f32 = f32::EPSILON;
@@ -120,7 +121,6 @@ pub fn quat_mul_vec3(q: Quat, v: Vec3) -> Vec3 {
 // Rotation and both Jacobians have the form v + a (r × v) + b (r × (r × v)).
 #[cold]
 fn double_cross_wide(r: Vec3, v: Vec3, a: f64, b: f64) -> Vec3 {
-    use super::affine::cross_wide;
     let [r, v] = [r, v].map(|v| v.to_array().map(f64::from));
     let cross = cross_wide(r, v);
     let second = cross_wide(r, cross);
@@ -170,6 +170,7 @@ pub fn quat_from_axis_cos_angle(axis: Vec3, cos_angle: f32) -> Quat {
 /// Deterministic orthogonal unit vector perpendicular to `v` (never zero for non-zero `v`).
 #[inline]
 fn deterministic_orthogonal(v: Vec3) -> Vec3 {
+    let v = vec3_deadzone(v, f32::MIN_POSITIVE);
     let cand = if abs(v.x) > abs(v.z) {
         Vec3::new(-v.y, v.x, 0.0)
     } else {
@@ -205,30 +206,43 @@ pub fn quat_from_rotation_arc_with_fallback(
     if d >= 0.0 && cross_sq <= EPS_SQ {
         return Quat::IDENTITY;
     }
-    if d < 0.0 && cross_sq <= EPS_SQ {
+    if d < -0.9999 {
+        // Widen before normalization. Rounding either direction first can
+        // overwhelm the small difference that determines the rotation plane.
+        let wide = |v: Vec3| {
+            vec3_deadzone(v, f32::MIN_POSITIVE)
+                .to_array()
+                .map(f64::from)
+        };
+        let length = |[x, y, z]: [f64; 3]| sqrt_f64(x * x + y * y + z * z);
+        let (u, v) = (wide(from), wide(to));
+        let normal = cross_wide(u, v);
+        let size = length(normal);
+        let sine = (size / (length(u) * length(v))) as f32;
+        if sine > EPS {
+            let axis = Vec3::from_array(normal.map(|x| (x / size) as f32));
+            return quat_from_axis_angle(axis, atan2(sine, d));
+        }
         let axis = fallback_axis
             .and_then(|fb| {
-                let normal = vec3_normalize_checked(vec3_cross(a, vec3_normalize_checked(fb)?))?;
-                let axis = vec3_normalize_checked(vec3_cross(normal, a))?;
-                (abs(vec3_dot(a, axis)) <= EPS).then_some(axis)
+                vec3_normalize_checked(fb)?;
+                let f = wide(fb);
+                let n = cross_wide(u, f);
+                if length(n) <= f64::from(EPS) * length(u) * length(f) {
+                    return None;
+                }
+                let projected = cross_wide(n, u);
+                let len = length(projected);
+                Some(Vec3::from_array(projected.map(|x| (x / len) as f32)))
             })
-            .unwrap_or_else(|| deterministic_orthogonal(a));
+            .unwrap_or_else(|| {
+                // A tiny input can become normal after division by a short length.
+                let clean = vec3_deadzone(from, f32::MIN_POSITIVE);
+                deterministic_orthogonal(vec3_normalize(clean))
+            });
         return Quat::from_xyzw(axis.x, axis.y, axis.z, 0.0);
     }
-    let w = 1.0 + d;
-    if w > 1.0e-6 {
-        quat_normalize(Quat::from_xyzw(cross.x, cross.y, cross.z, w))
-    } else {
-        // Near-antiparallel but with non-zero cross product: use exact half-angle along true cross axis.
-        let cross_len = sqrt(cross_sq);
-        let axis = Vec3::new(
-            cross.x / cross_len,
-            cross.y / cross_len,
-            cross.z / cross_len,
-        );
-        let angle = atan2(cross_len, d);
-        quat_from_axis_angle(axis, angle)
-    }
+    quat_normalize(Quat::from_xyzw(cross.x, cross.y, cross.z, 1.0 + d))
 }
 
 /// Deterministic tie-breaking sign for near-orthogonal quaternion dot products.
@@ -390,14 +404,29 @@ pub fn quat_log(q: Quat) -> Vec3 {
 pub fn quat_exp(v: Vec3) -> Quat {
     let half_angle = vec3_length(v);
     if !half_angle.is_finite() {
-        return Quat::IDENTITY;
+        if !v.is_finite() {
+            return Quat::IDENTITY;
+        }
+        // Several finite components can yield a norm beyond f32::MAX.
+        let [x, y, z] = v.to_array().map(f64::from);
+        let angle = sqrt_f64(x * x + y * y + z * z);
+        #[cfg(feature = "libm")]
+        let (s, c) = (libm::sin(angle), libm::cos(angle));
+        #[cfg(all(feature = "std", not(feature = "libm")))]
+        let (s, c) = angle.sin_cos();
+        let [x, y, z] = [x, y, z].map(|a| (a / angle * s) as f32);
+        return quat_normalize(Quat::from_xyzw(x, y, z, c as f32));
     }
     if half_angle < 1.0e-8 {
         quat_normalize(Quat::from_xyzw(v.x, v.y, v.z, 1.0))
     } else {
         let (s, c) = sin_cos(half_angle);
-        let scale = s / half_angle;
-        quat_normalize(Quat::from_xyzw(v.x * scale, v.y * scale, v.z * scale, c))
+        let xyz = if half_angle > 1e19 {
+            (v / half_angle) * s
+        } else {
+            v * (s / half_angle)
+        };
+        quat_normalize(Quat::from_xyzw(xyz.x, xyz.y, xyz.z, c))
     }
 }
 
@@ -444,7 +473,6 @@ pub fn quat_integrate_angular_velocity(vel: Vec3, curr: Quat, dt: f32) -> Quat {
 // to obtain the O(1/theta) transverse response of a large rotation.
 #[cold]
 fn large_jacobian(r: Vec3, v: Vec3, inverse: bool) -> Vec3 {
-    use super::affine::cross_wide;
     let [r, v] = [r, v].map(|x| x.to_array().map(f64::from));
     let theta = super::scalar::sqrt_f64(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
     let axis = r.map(|x| x / theta);
@@ -742,6 +770,39 @@ mod tests {
         let mid = quat_slerp_via(q0, q240, 0.5, &mut prev);
         // Should stay on the +120 deg arc rather than snapping to -60 deg!
         assert!(quat_angle_between(mid, q120) < 1e-4);
+    }
+
+    #[test]
+    fn half_turn_axis_ignores_subnormal_components() {
+        for y in [1., 1e-4] {
+            let a = Vec3::new(f32::from_bits(0x007f_ffff), y, 0.);
+            assert_eq!(
+                quat_from_rotation_arc(a, -a),
+                quat_from_rotation_arc(Vec3::Y, -Vec3::Y)
+            );
+        }
+    }
+
+    #[test]
+    fn near_half_turn_keeps_the_true_plane_in_math_and_ik() {
+        let a = Vec3::new(0.7, -0.6, 0.4);
+        let b = -a + Vec3::new(2e-6, 1e-6, 3e-6);
+        for q in [quat_from_rotation_arc(a, b), crate::ik::arc(a, b, Vec3::X)] {
+            assert!(vec3_length(quat_mul_vec3(q, vec3_normalize(a)) - vec3_normalize(b)) < 1e-6);
+        }
+    }
+
+    #[test]
+    fn huge_exp_keeps_sine_on_the_unit_axis() {
+        let diagonal = quat_exp(Vec3::splat(f32::MAX));
+        assert!(diagonal.is_finite() && diagonal.x != 0.);
+        assert_eq!(diagonal.x, diagonal.y);
+        assert_eq!(diagonal.x, diagonal.z);
+        let (s, c) = sin_cos(f32::MAX);
+        assert_eq!(
+            quat_exp(Vec3::X * f32::MAX),
+            quat_normalize(Quat::from_xyzw(s, 0., 0., c))
+        );
     }
 
     #[test]

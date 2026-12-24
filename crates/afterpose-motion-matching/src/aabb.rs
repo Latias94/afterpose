@@ -836,6 +836,26 @@ mod tests {
     }
 
     #[test]
+    fn public_costs_flush_only_after_ranking() {
+        let mut builder = MotionDatabaseBuilder::new(scalar_schema());
+        builder.add_clip(24., false, &[0., 1.], &[]).unwrap();
+        let db = builder.build().unwrap();
+        let mut scratch = SearchScratch::new(db.schema());
+        let q = SearchQuery {
+            channel_weight_overrides: Some(&[1e-20]),
+            ..SearchQuery::new(&[0.75])
+        };
+        for search in [search_aabb, search_exact_bruteforce] {
+            let result = search(&db, &q, &mut scratch).unwrap();
+            assert_eq!(result.frame_index, 1);
+            assert_eq!(result.total_cost.to_bits(), 0);
+            assert_eq!(result.breakdown.channel_costs[0].to_bits(), 0);
+        }
+        assert_eq!(finite_f32(-1e-41).to_bits(), 0);
+        assert_eq!(finite_f32(1e-30), 1e-30);
+    }
+
+    #[test]
     fn subnormal_overrides_disable_scoring_in_both_searches() {
         let mut builder = MotionDatabaseBuilder::new(scalar_schema());
         builder.add_clip(24., false, &[0., 1.], &[]).unwrap();

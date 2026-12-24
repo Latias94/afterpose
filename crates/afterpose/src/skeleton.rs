@@ -573,6 +573,8 @@ impl SkeletonBuilder {
             new_to_old.push(old_idx as u16);
             dfs_parents.push(new_parent);
             let mut rest = self.rest_local[old_idx];
+            rest._pad0 = 0.0;
+            rest._pad1 = 0.0;
             // Re-normalizing an already unit rotation can change its serialized bits.
             if (quat_length_sq(rest.rotation) - 1.0).abs() > EPS {
                 rest.rotation = quat_normalize(rest.rotation);
@@ -805,7 +807,18 @@ mod serde_impl {
             for (p, t) in dto.parents.into_iter().zip(dto.rest_local) {
                 builder.add_bone(p, t);
             }
-            let (skeleton, _remap) = builder.build().map_err(serde::de::Error::custom)?;
+            let (skeleton, remap) = builder.build().map_err(serde::de::Error::custom)?;
+            // Snapshot handles already refer to these indices. Never silently renumber them.
+            if remap
+                .old_to_new
+                .iter()
+                .enumerate()
+                .any(|(i, id)| i != id.index())
+            {
+                return Err(serde::de::Error::custom(
+                    "skeleton parents must be in DFS order",
+                ));
+            }
             Ok(skeleton)
         }
     }

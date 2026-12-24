@@ -190,10 +190,7 @@ pub(crate) fn arc(from: Vec3, to: Vec3, fallback: Vec3) -> Quat {
     let v = vec3_cross(a, b);
     let d = vec3_dot(a, b);
     if d < -0.9999 {
-        if vec3_length_sq(v) <= EPS_SQ {
-            return quat_from_rotation_arc_with_fallback(a, b, Some(fallback));
-        }
-        return quat_from_axis_angle(v, atan2(vec3_length(v), d));
+        return quat_from_rotation_arc_with_fallback(from, to, Some(fallback));
     }
     quat_normalize(Quat::from_xyzw(v.x, v.y, v.z, 1.0 + d))
 }

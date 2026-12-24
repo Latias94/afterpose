@@ -94,7 +94,7 @@ pub fn damper_exact_f32(x: f32, goal: f32, halflife: f32, dt: f32) -> f32 {
         return x;
     }
     let (e, t) = damper_weights(halflife, dt);
-    interpolate(x, goal, e, t)
+    deadzone(interpolate(x, goal, e, t), f32::MIN_POSITIVE)
 }
 
 /// Exponential vector damping toward a fixed goal.
@@ -103,7 +103,7 @@ pub fn damper_exact_vec3(x: Vec3, goal: Vec3, halflife: f32, dt: f32) -> Vec3 {
         return x;
     }
     let (e, t) = damper_weights(halflife, dt);
-    if !(goal - x).is_finite() {
+    let result = if !(goal - x).is_finite() {
         Vec3::new(
             interpolate(x.x, goal.x, e, t),
             interpolate(x.y, goal.y, e, t),
@@ -113,7 +113,8 @@ pub fn damper_exact_vec3(x: Vec3, goal: Vec3, halflife: f32, dt: f32) -> Vec3 {
         vec3_lerp(x, goal, t)
     } else {
         vec3_lerp(goal, x, e)
-    }
+    };
+    crate::math::vec3_deadzone(result, f32::MIN_POSITIVE)
 }
 
 /// Exponential shortest-arc rotation damping.
@@ -207,8 +208,17 @@ impl SpringStep {
                 return Self::SETTLED;
             }
             let w = sqrt_f64(-disc);
-            let phase = (w * f64::from(dt)) % core::f64::consts::TAU;
-            let (s, c) = sin_cos(phase as f32);
+            let phase = w * f64::from(dt);
+            let (s, c) = if phase < 1e6 {
+                sin_cos((phase % core::f64::consts::TAU) as f32)
+            } else {
+                // A rounded TAU loses the entire phase for sufficiently many turns.
+                #[cfg(feature = "libm")]
+                let (s, c) = (libm::sin(phase), libm::cos(phase));
+                #[cfg(all(feature = "std", not(feature = "libm")))]
+                let (s, c) = phase.sin_cos();
+                (s as f32, c as f32)
+            };
             let e = exp(-y * dt);
             let xv = e * (s / w as f32);
             Self {
@@ -732,10 +742,44 @@ mod tests {
     }
 
     #[test]
+    fn first_order_flushes_only_subnormal_outputs() {
+        let x = Vec3::new(f32::MIN_POSITIVE, -f32::MIN_POSITIVE, 1e-30);
+        let out = damper_exact_vec3(x, Vec3::ZERO, 1., 1.);
+        assert_eq!(
+            out.to_array().map(f32::to_bits),
+            [0, 0, 5e-31_f32.to_bits()]
+        );
+        for i in 0..3 {
+            assert_eq!(
+                damper_exact_f32(x[i], 0., 1., 1.).to_bits(),
+                out[i].to_bits()
+            );
+        }
+    }
+
+    #[test]
     fn undamped_oscillator_preserves_energy_at_huge_phase() {
         for dt in [1e30, f32::MAX] {
             let (x, v) = general_spring_damper_exact_f32(1.0, 0.0, 0.0, 0.0, 16.0, 0.0, dt);
             near(x * x + v * v / 16.0, 1.0);
+            let phase = 4.0 * f64::from(dt);
+            #[cfg(feature = "libm")]
+            let (s, c) = (libm::sin(phase), libm::cos(phase));
+            #[cfg(not(feature = "libm"))]
+            let (s, c) = phase.sin_cos();
+            near(x, c as f32);
+            near(v, -4.0 * s as f32);
+            let (position, velocity) = general_spring_damper_exact_vec3(
+                Vec3::X,
+                Vec3::ZERO,
+                Vec3::ZERO,
+                Vec3::ZERO,
+                16.,
+                0.,
+                dt,
+            );
+            near(position.x, x);
+            near(velocity.x, v);
         }
     }
 

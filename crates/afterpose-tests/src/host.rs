@@ -51,7 +51,7 @@ fn gather_and_rebase_preserve_cache_and_scatter_contracts() {
     pose.set_local_translation(&skeleton, BoneId(64), Vec3::Z);
     let delta = Vec3::new(1000., -500., 250.);
     pose.shift_origin(delta);
-    assert!(pose.model_if_synced(BoneId(63)).is_some());
+    assert!(pose.model_if_synced(BoneId(63)).is_none());
     assert!(pose.model_if_synced(BoneId(64)).is_none());
     assert!(pose.dirty_locals_iter().eq([BoneId(64)]));
     let mut fresh = Pose::from_rest(&skeleton);
@@ -63,7 +63,7 @@ fn gather_and_rebase_preserve_cache_and_scatter_contracts() {
         fresh.refresh_all_and_models(&skeleton)
     );
     pose.shift_origin(-delta);
-    assert!(pose.models_if_synced().is_some());
+    assert!(pose.models_if_synced().is_none());
     pose.reset_from_fn(root, |b| skeleton.rest_local(b));
     assert!(!pose.has_dirty_locals());
     assert_eq!(pose.locals(), skeleton.rest_locals());
@@ -249,5 +249,168 @@ fn end_effector_failures_and_zero_weight_preserve_dirty_ancestors() {
         assert!(pose.is_model_dirty(BoneId(0)));
         assert_eq!(pose.locals(), sk.rest_locals());
         assert!(!pose.has_dirty_locals());
+    }
+}
+
+#[test]
+fn interrupted_gather_marks_even_the_unvisited_tail_dirty() {
+    let sk = chain(66);
+    let mut pose = Pose::from_rest(&sk);
+    let result = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+        pose.reset_from_fn(Affine3A::IDENTITY, |bone| {
+            assert_ne!(bone, BoneId(1));
+            Transform::from_translation(Vec3::X)
+        });
+    }));
+    assert!(result.is_err());
+    assert!(pose.has_dirty_locals());
+    assert!(pose.dirty_locals_iter().eq((0..66).map(BoneId)));
+    assert!((0..66).all(|i| pose.is_model_dirty(BoneId(i))));
+    assert_eq!(
+        pose.model_lazy(&sk, BoneId(1)).translation,
+        (Vec3::X + Vec3::Y).into()
+    );
+    pose.reset_from_fn(Affine3A::IDENTITY, |id| sk.rest_local(id));
+    assert!(!pose.has_dirty_locals());
+}
+
+#[test]
+fn invalid_pose_writes_panic_before_mutation() {
+    let sk = chain(3);
+    let mut pose = Pose::from_rest(&sk);
+    pose.set_local_rotation(&sk, BoneId(0), Quat::IDENTITY * 2.);
+    let before = pose.clone();
+    for (rig, id) in [
+        (chain(2), BoneId(1)),
+        (chain(4), BoneId(1)),
+        (chain(3), BoneId(3)),
+        (chain(3), BoneId::NONE),
+    ] {
+        for op in 0..if rig.len() == sk.len() { 4 } else { 5 } {
+            let result = std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| match op {
+                0 => pose.set_local(&rig, id, Transform::IDENTITY),
+                1 => pose.set_local_rotation(&rig, id, -Quat::IDENTITY),
+                2 => pose.set_local_translation(&rig, id, Vec3::Z),
+                3 => pose.set_local_and_model_inline(
+                    &rig,
+                    id,
+                    Transform::IDENTITY,
+                    Affine3A::IDENTITY,
+                ),
+                _ => pose.finalize_rotations(&rig),
+            }));
+            assert!(result.is_err());
+            assert_eq!(pose.locals(), before.locals());
+            assert!(pose.dirty_locals_iter().eq(before.dirty_locals_iter()));
+            assert_eq!(pose.models_if_synced(), before.models_if_synced());
+            for i in (0..3).map(BoneId) {
+                assert_eq!(pose.model_if_synced(i), before.model_if_synced(i));
+            }
+        }
+    }
+}
+
+#[test]
+fn inline_write_cleans_last_dirty_model_and_repeated_writes_are_idempotent() {
+    for n in [1, 2, 130] {
+        let sk = chain(n);
+        let mut pose = Pose::from_rest(&sk);
+        pose.set_root(Affine3A::IDENTITY);
+        let leaf = BoneId((n - 1) as u16);
+        if n > 1 {
+            pose.refresh_range(&sk, BoneId(0), BoneId(leaf.0 - 1));
+        }
+        assert!(pose.models_if_synced().is_none());
+        for _ in 0..2 {
+            pose.set_local_and_model_inline(
+                &sk,
+                leaf,
+                sk.rest_local(leaf),
+                sk.rest_models()[n - 1],
+            );
+            assert_eq!(pose.models_if_synced().unwrap(), sk.rest_models());
+        }
+    }
+}
+
+#[test]
+fn independent_roots_stay_dirty_across_bitmap_words_until_the_last_refresh() {
+    let mut b = SkeletonBuilder::new(Default::default());
+    for _ in 0..193 {
+        b.add_bone(None, Transform::IDENTITY);
+    }
+    let sk = b.build().unwrap().0;
+    let mut pose = Pose::from_rest(&sk);
+    pose.set_root(Affine3A::from_translation(Vec3::X));
+    for i in 0..192 {
+        assert!(pose.models_if_synced().is_none());
+        if i % 2 == 0 {
+            pose.refresh_subtree(&sk, BoneId(i));
+        } else {
+            pose.model_lazy(&sk, BoneId(i));
+        }
+    }
+    let mut dst = Pose::from_rest(&sk);
+    dst.copy_from(&pose.clone());
+    assert!(dst.models_if_synced().is_none());
+    dst.model_lazy(&sk, BoneId(192));
+    assert!(
+        dst.models_if_synced()
+            .unwrap()
+            .iter()
+            .all(|m| *m == dst.root())
+    );
+}
+
+proptest::proptest! {
+    #[test]
+    fn overlapping_dirty_ranges_match_a_per_bone_oracle(ops in proptest::collection::vec((0..130u16, 0..4u8), 1..80)) {
+        let sk = chain(130);
+        let mut pose = Pose::from_rest(&sk);
+        let mut dirty = [false; 130];
+        for (i, op) in ops {
+            let id = BoneId(i);
+            match op {
+                0 => { pose.set_local(&sk, id, sk.rest_local(id)); dirty[id.index()..].fill(true); }
+                1 => { pose.model_lazy(&sk, id); dirty[..=id.index()].fill(false); }
+                2 => { pose.refresh_subtree(&sk, id); dirty.fill(false); }
+                _ => { pose.set_root(Affine3A::IDENTITY); dirty.fill(true); }
+            }
+            assert_eq!(pose.models_if_synced().is_none(), dirty.contains(&true));
+            for (j, expected) in dirty.iter().enumerate() {
+                assert_eq!(pose.is_model_dirty(BoneId(j as u16)), *expected);
+            }
+        }
+        pose.refresh_all(&sk);
+        assert_eq!(pose.models_if_synced().unwrap(), sk.rest_models());
+    }
+}
+
+#[test]
+fn skeleton_snapshot_preserves_dfs_indices_and_canonicalizes_padding() {
+    let mut builder = SkeletonBuilder::new(Default::default());
+    for (i, parent) in [None, Some(0), None, Some(2)].into_iter().enumerate() {
+        builder.add_bone(
+            parent,
+            Transform {
+                _pad0: f32::NAN,
+                _pad1: -123.,
+                ..Transform::from_translation(Vec3::X * i as f32)
+            },
+        );
+    }
+    let sk = builder.build().unwrap().0;
+    for t in sk.rest_locals() {
+        assert_eq!([t._pad0.to_bits(), t._pad1.to_bits()], [0; 2]);
+    }
+    let mut dto = serde_json::to_value(&sk).unwrap();
+    assert_eq!(serde_json::from_value::<Skeleton>(dto.clone()).unwrap(), sk);
+    for parents in [
+        serde_json::json!([null, null, 0, 1]),
+        serde_json::json!([1, null, 1, 2]),
+        serde_json::json!([null, 0, null]),
+    ] {
+        dto["parents"] = parents;
+        assert!(serde_json::from_value::<Skeleton>(dto.clone()).is_err());
     }
 }

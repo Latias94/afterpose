@@ -319,6 +319,47 @@ impl<'a> Chain<'a> {
         quat_mul_vec3(quat_mul(rest, frame), Vec3::X * sign)
     }
 
+    // Probe the constrained step itself so a fixed hinge, zero cone, twist-only
+    // joint or zero lever cannot consume the seed. CCD prefers the distal pair.
+    pub(super) fn bend_pair(&self, distal: bool) -> Option<(usize, usize, Vec3)> {
+        let tip = self.work.lengths.len();
+        let mut first = None;
+        let mut pair = None;
+        for i in 0..tip {
+            if self.cfg.joints[i].weight <= 0.0
+                || self.cfg.joints[i].limit.locks_direction()
+                || self.work.lengths[i] <= EPS
+                || norm(self.work.positions[tip] - self.work.positions[i]) <= EPS
+            {
+                continue;
+            }
+            let current = self.work.rotations[i];
+            let forward = quat_mul_vec3(current, self.work.forward_axes[i]);
+            let preferred = self.bend_axis(i);
+            let other = vec3_cross(preferred, forward);
+            let Some(axis) = [preferred, -preferred, other, -other]
+                .into_iter()
+                .find(|&axis| {
+                    let trial = self.step(i, quat_mul(quat_from_axis_angle(axis, 0.25), current));
+                    vec3_length_sq(quat_mul_vec3(trial, self.work.forward_axes[i]) - forward)
+                        > EPS_SQ
+                })
+            else {
+                continue;
+            };
+            if let Some(j) =
+                first.filter(|&j| norm(self.work.positions[i] - self.work.positions[j]) > EPS)
+            {
+                pair = Some((j, i, axis));
+                if !distal {
+                    break;
+                }
+            }
+            first = Some(i);
+        }
+        pair
+    }
+
     // A rest-space limit acts after undoing the entire parent linear map,
     // including reflection and stretch. Return the accepted parent direction.
     fn direction(&self, i: usize, in_parent: Vec3) -> Vec3 {
@@ -397,7 +438,27 @@ impl<'a> Chain<'a> {
         let mut parent = self.parent;
         for i in 0..self.work.lengths.len() {
             let bone = self.work.chain[i];
-            let dir = self.work.positions[i + 1] - self.work.positions[i];
+            // A straight locked continuation moves rigidly with this pivot.
+            // Aim at its far end to avoid alternating overshoot on the short link.
+            let mut end = i + 1;
+            if self.cfg.joints[i].weight > 0.0 && !self.cfg.joints[i].limit.locks_direction() {
+                while end < self.work.lengths.len() {
+                    let next = self.cfg.joints[end];
+                    if next.weight > 0.0 && !next.limit.locks_direction() {
+                        break;
+                    }
+                    let scale = pose.local(self.work.chain[end - 1]).scale;
+                    let axis = vec3_normalize_or_zero(
+                        scale
+                            * quat_mul_vec3(self.work.rotations[end], self.work.forward_axes[end]),
+                    );
+                    if vec3_length_sq(axis - self.work.forward_axes[end - 1]) > EPS_SQ {
+                        break;
+                    }
+                    end += 1;
+                }
+            }
+            let dir = self.work.positions[end] - self.work.positions[i];
 
             let mut local = pose.local(bone);
             if self.work.lengths[i] > EPS {
@@ -446,25 +507,30 @@ impl<'a> Chain<'a> {
         // A perfectly straight chain with a goal on its interior has no
         // preferred bend plane. Seed one so the two projections can separate.
         let p = &self.work.positions;
-        if p.len() > 2
-            && distance < reach - EPS
-            && self.cfg.joints[..2].iter().all(|j| j.weight > 0.0)
-        {
+        if p.len() > 2 && distance < reach - EPS {
             let direction = vec3_normalize_or(target - self.root, vec3_normalize(p[1] - self.root));
             if p.iter()
                 .all(|&v| vec3_length_sq(vec3_cross(v - self.root, direction)) <= EPS_SQ)
             {
-                let parent = self.parent.matrix3 * self.local_linear(pose, 0);
+                let Some((first, pivot, axis)) = self.bend_pair(false) else {
+                    return;
+                };
+                let parent =
+                    (0..pivot).fold(self.parent.matrix3, |m, i| m * self.local_linear(pose, i));
                 let Some(inv) = try_invert_mat3a(parent) else {
                     return;
                 };
                 // Cross in parent space so a reflected frame keeps the hinge side.
-                let side = vec3_cross(mat3a_mul_vec3(inv, direction), self.bend_axis(1));
+                let side = vec3_cross(mat3a_mul_vec3(inv, direction), axis);
                 let side = vec3_normalize_or(
                     mat3a_mul_vec3(parent, side),
                     quat_mul_vec3(JointLimit::canonical_axis_rotation(direction), Vec3::Z),
                 );
-                self.work.positions[1] += side * (self.work.lengths[0] * 0.25);
+                // Translate the intervening locked span rigidly in the backward pass.
+                let shift = side * (norm(p[pivot] - p[first]) * 0.25);
+                for pos in &mut self.work.positions[first + 1..=pivot] {
+                    *pos += shift;
+                }
             }
         }
     }
@@ -559,7 +625,7 @@ pub fn apply_fabrik(
 pub struct TreeFabrikLimb {
     /// Adjacent joints in this branch, excluding the shared sub-base.
     pub chain: ChainIkConfig,
-    /// Centroid weight. Zero disables this effector.
+    /// Centroid weight. Zero and subnormal values disable this effector.
     pub weight: f32,
 }
 
@@ -618,6 +684,16 @@ impl ChainIkConfig {
     }
 }
 
+impl TreeFabrikLimb {
+    fn effective_weight(&self) -> f32 {
+        if self.weight.to_bits() & 0x7f80_0000 == 0 {
+            0.0
+        } else {
+            self.weight
+        }
+    }
+}
+
 impl TreeFabrikConfig {
     // Cache the centers of feasible translations in the scratch
     // slots before reusing them for the individual branch projections.
@@ -637,7 +713,7 @@ impl TreeFabrikConfig {
         work.input_locals.clear();
         let mut over_span = false;
         for (limb, &target) in self.limbs.iter().zip(targets) {
-            if limb.weight <= 0.0 {
+            if limb.effective_weight() <= 0.0 {
                 continue;
             }
             let cfg = &limb.chain;
@@ -686,7 +762,7 @@ impl TreeFabrikConfig {
         self.limbs
             .iter()
             .enumerate()
-            .filter(|(_, limb)| limb.weight > 0.0)
+            .filter(|(_, limb)| limb.effective_weight() > 0.0)
     }
 
     // Until convergence the pose stays at frame input. Translating targets
@@ -708,7 +784,7 @@ impl TreeFabrikConfig {
                 *entry = Some(ChainFrame::load(skeleton, pose, cfg));
             }
             work.chain.extend(cfg.joints.iter().map(|j| j.bone));
-            total += f64::from(limb.weight);
+            total += f64::from(limb.effective_weight());
         }
         // An extension uses one temporary endpoint beyond its joint range.
         work.positions.resize(work.chain.len() + 1, Vec3::ZERO);
@@ -753,7 +829,7 @@ impl TreeFabrikConfig {
                         trial.work.positions[0] - trial.root
                     };
                 for (sum, v) in weighted.iter_mut().zip(proposal.to_array()) {
-                    *sum += f64::from(v) * f64::from(limb.weight);
+                    *sum += f64::from(v) * f64::from(limb.effective_weight());
                 }
                 // The forward pass pins the root, leaving this slot free for
                 // the original tip used by its distance check.
@@ -815,6 +891,39 @@ impl TreeFabrikConfig {
     }
 }
 
+// Preview every descendant, including attachments and disabled limbs. Tail-walk
+// the child larger than half the subtree so recursion is bounded by log2(bones).
+fn finite_subtree(
+    skeleton: &Skeleton,
+    mut bone: BoneId,
+    mut parent: Affine3A,
+    candidate: &impl Fn(BoneId) -> crate::Transform,
+) -> bool {
+    loop {
+        parent *= candidate(bone).to_affine3a();
+        if !parent.is_finite() {
+            return false;
+        }
+        let end = skeleton.subtree_end(bone);
+        let mut child = bone.index() + 1;
+        let mut large = None;
+        while child < end {
+            let id = BoneId(child as u16);
+            let next = skeleton.subtree_end(id);
+            if next - child > (end - bone.index()) / 2 {
+                large = Some(id);
+            } else if !finite_subtree(skeleton, id, parent, candidate) {
+                return false;
+            }
+            child = next;
+        }
+        let Some(next) = large else {
+            return true;
+        };
+        bone = next;
+    }
+}
+
 /// Solves independent branches about a translating shared base. Preallocate
 /// scratch for the sum of active joint counts. The tree uses up to 64 centroid
 /// iterations and finishes with fixed-root refinement when the base settles.
@@ -841,7 +950,7 @@ pub fn apply_fabrik_tree(
     };
     let dominant = cfg
         .dominant_effector
-        .filter(|&i| over_span && cfg.limbs.get(i).is_some_and(|l| l.weight > 0.0));
+        .filter(|&i| over_span && cfg.limbs.get(i).is_some_and(|l| l.effective_weight() > 0.0));
     let shift = if let Some(i) = dominant {
         // The constrained arm may not realize its backward proposal. Translate
         // by the residual of its actual pose, then leave those rotations intact.
@@ -891,6 +1000,28 @@ pub fn apply_fabrik_tree(
     {
         return invalid;
     }
+    let candidate = |bone: BoneId| {
+        let mut t = pose.local(bone);
+        if bone == base {
+            t.translation = local;
+        } else {
+            let mut offset = 0;
+            for (_, limb) in cfg.active() {
+                let n = limb.chain.segment_count();
+                if let Ok(i) =
+                    limb.chain.joints[..n].binary_search_by_key(&bone.index(), |j| j.bone.index())
+                {
+                    t.rotation = scratch.input_locals[offset + i];
+                    break;
+                }
+                offset += n;
+            }
+        }
+        t
+    };
+    if !finite_subtree(skeleton, base, base_parent, &candidate) {
+        return invalid;
+    }
     pose.set_local_translation(skeleton, base, local);
     let mut offset = 0;
     let mut result = TreeIkResult {
@@ -937,6 +1068,62 @@ pub(super) mod tests {
             init_mode: ChainIkInitMode::Deterministic,
         }
     }
+    #[test]
+    fn collinear_seed_skips_locked_pivots_in_both_solvers() {
+        let s = rig(&[
+            (None, Vec3::ZERO),
+            (Some(0), Vec3::Y),
+            (Some(1), Vec3::Y),
+            (Some(2), Vec3::Y),
+        ]);
+        for solve in [apply_fabrik, crate::ik::apply_ccd] {
+            for locked in 0..3 {
+                for limit in [
+                    JointLimit::None,
+                    JointLimit::Hinge {
+                        min_angle: Radians::ZERO,
+                        max_angle: Radians::ZERO,
+                        local_frame: Quat::IDENTITY,
+                    },
+                    JointLimit::Cone {
+                        max_angle: Radians::ZERO,
+                        local_frame: Quat::IDENTITY,
+                    },
+                ] {
+                    let mut cfg = config(0);
+                    cfg.max_iterations = 160;
+                    cfg.joints = (0..4)
+                        .map(|i| ChainIkJointConfig {
+                            bone: BoneId(i),
+                            weight: 1.,
+                            limit: JointLimit::None,
+                        })
+                        .collect();
+                    cfg.joints[locked].limit = limit;
+                    if limit.is_none() {
+                        cfg.joints[locked].weight = 0.;
+                    }
+                    let mut pose = Pose::from_rest(&s);
+                    let result = solve(
+                        &s,
+                        &mut pose,
+                        &cfg,
+                        Vec3::Y * 2.5,
+                        &mut SolverScratch::with_capacity(4),
+                    );
+                    assert!(result.reached, "{locked} {limit:?} {result:?}");
+                    let rotation = pose.local(BoneId(locked as u16)).rotation;
+                    if matches!(limit, JointLimit::Cone { .. }) {
+                        // A cone permits twist and preserves sub-epsilon swing.
+                        assert!(norm(quat_mul_vec3(rotation, Vec3::Y) - Vec3::Y) <= EPS);
+                    } else {
+                        assert_eq!(rotation, Quat::IDENTITY);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn backward_clamps_forward_direction() {
         let s = chain(Vec3::Y);
@@ -1262,6 +1449,78 @@ pub(super) mod tests {
                 dominant_effector: Some(0),
             },
         )
+    }
+
+    #[test]
+    fn trial_branch_rotation_rejects_overflow_beyond_the_marker() {
+        let s = rig(&[
+            (None, Vec3::ZERO),
+            (Some(0), Vec3::ZERO),
+            (Some(1), Vec3::Y),
+            (Some(2), Vec3::Y),
+        ]);
+        let mut chain = config(1);
+        chain.joints = chain.joints[..2].into();
+        let cfg = TreeFabrikConfig {
+            sub_base: BoneId(0),
+            limbs: Box::new([TreeFabrikLimb { chain, weight: 1. }]),
+            dominant_effector: None,
+        };
+        let mut pose = Pose::from_rest(&s);
+        pose.set_root(Affine3A::from_scale(Vec3::new(3., 1., 1.)));
+        pose.set_local_translation(&s, BoneId(3), Vec3::Y * 2e38);
+        pose.refresh_all(&s);
+        let before = pose.locals().to_vec();
+        let cached = pose.model_if_synced(BoneId(3));
+        assert!(cached.unwrap().is_finite());
+        let result = apply_fabrik_tree(
+            &s,
+            &mut pose,
+            &cfg,
+            &[Vec3::X * 3.],
+            &mut SolverScratch::default(),
+        );
+        assert!(result.max_distance.is_infinite());
+        assert_eq!(pose.locals(), before);
+        assert_eq!(pose.model_if_synced(BoneId(3)), cached);
+    }
+
+    #[test]
+    fn base_move_rejects_overflow_in_disabled_descendant_atomically() {
+        let (s, mut cfg) = two_shoulders(0.);
+        cfg.limbs[1].weight = 0.;
+        cfg.limbs[0].chain.max_iterations = 0;
+        let mut pose = Pose::from_rest(&s);
+        pose.set_local_translation(&s, BoneId(4), Vec3::X * 2e38);
+        pose.refresh_all(&s);
+        let before = pose.locals().to_vec();
+        let cached = pose.model_if_synced(BoneId(4));
+        let result = apply_fabrik_tree(
+            &s,
+            &mut pose,
+            &cfg,
+            &[Vec3::X * 2e38, Vec3::ZERO],
+            &mut SolverScratch::default(),
+        );
+        assert!(result.max_distance.is_infinite());
+        assert_eq!(pose.locals(), before);
+        assert_eq!(pose.model_if_synced(BoneId(4)), cached);
+    }
+
+    #[test]
+    fn subnormal_dominant_branch_is_disabled_before_validation_and_centroid() {
+        let (s, mut cfg) = two_shoulders(0.);
+        cfg.limbs[0].weight = f32::from_bits(1);
+        let mut pose = Pose::from_rest(&s);
+        let result = apply_fabrik_tree(
+            &s,
+            &mut pose,
+            &cfg,
+            &[Vec3::NAN, Vec3::Y * 2.],
+            &mut SolverScratch::default(),
+        );
+        assert!(result.reached && !result.dominant_fallback);
+        near(result.sub_base_shift, Vec3::Y);
     }
 
     #[test]

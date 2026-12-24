@@ -45,6 +45,6 @@ afterpose-motion-matching = { version = "0.1", default-features = false, feature
 glam = { version = "0.34", default-features = false }
 ```
 
-Run `cargo tree -e features -i glam` to inspect the unified feature set. A dependency that activates `std` can pull it back into the graph. See [feature flags](../feature-flags/) for the backend rules.
+Run `cargo tree -e features -i glam@0.34.4` to inspect the unified feature set in this checkout. The version disambiguates the core dependency when dev or sandbox dependencies pull in older `glam` releases. Use the corresponding version from your own lockfile. A dependency that activates `std` can pull it back into the graph. See [feature flags](../feature-flags/) for the backend rules.
 
 Continue with the [first biped](../quickstart/) or [inspect a live character](../../sandbox/?scene=foot-ik).

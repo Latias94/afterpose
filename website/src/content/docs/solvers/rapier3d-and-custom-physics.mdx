@@ -40,4 +40,8 @@ Implement `afterpose::SpatialQuery` on a read-only view of the current tick. For
 | `cast_sphere` | Distinguish `Hit`, `Miss` and `Unsupported`. For initial overlap, report zero travel with a valid surface point and normal. |
 | `carrier_transform` | Resolve the generation-tagged `CarrierId` to the current world `Affine3A`. Return `None` after removal. |
 
+For each ankle or toe ray, foot IK requires both `hit.distance` and `dot(origin - hit.point, up)` in `0..=range`. A ray starting inside a solid can return zero travel. Preserve a valid surface normal and check the point before selecting it. A projection above the origin fails the axial check even at zero distance.
+
+For sphere casts, report a valid initial overlap first as `SphereCastResult::Hit` with zero distance, a surface point and a unit normal. Treat a purely separating sweep without an initial contact as `Miss`. Only `Unsupported` falls back to rays.
+
 For a static heightfield, start with the ray method and the default unsupported sweep. For moving geometry implement the [deck adapter](../../tutorials/moving-platforms-foot-ik/). Test equal-distance hits, a deleted carrier and a starting overlap. The [host engine integration guide](../../tutorials/host-engine-integration/#bridge-the-physics-world) shows how to borrow a world view, filter self hits and preserve entity generations.

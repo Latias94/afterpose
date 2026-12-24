@@ -150,8 +150,11 @@ pub fn try_invert_mat3a(m: Mat3A) -> Option<Mat3A> {
     let det = vec3_dot(c0, tmp0);
     // Compare squared relative volume without square roots on ordinary transforms.
     let norms = [vec3_length_sq(c0), vec3_length_sq(c1), vec3_length_sq(c2)];
+    // Relative volume alone misses orthogonal columns at very different scales.
+    let lengths_sq = Vec3::from_array(norms);
     if !norms.iter().all(|x| (1e-6..=1e6).contains(x))
-        || det * det <= 1e-6 * norms[0] * norms[1] * norms[2]
+        || det * det * lengths_sq.min_element()
+            <= 1e-6 * norms[0] * norms[1] * norms[2] * lengths_sq.max_element()
     {
         return invert_wide(c0, c1, c2);
     }
@@ -295,6 +298,23 @@ pub fn extract_rotation_or_identity(m: Mat3A) -> Quat {
 mod tests {
     use super::*;
     use crate::math::quat_from_axis_angle;
+
+    #[test]
+    fn anisotropic_inverse_verifies_both_products_inside_fast_range() {
+        let m = Mat3A::from_cols(
+            Vec3A::new(0.001, 0.0011, 0.),
+            Vec3A::new(-729., 540., 0.),
+            Vec3A::Z,
+        );
+        assert!(try_invert_mat3a(m).is_none());
+        assert!(
+            try_invert_affine(Affine3A {
+                matrix3: m,
+                translation: Vec3A::ZERO
+            })
+            .is_none()
+        );
+    }
 
     #[test]
     fn inverse_rejects_large_left_residual_after_rounding() {

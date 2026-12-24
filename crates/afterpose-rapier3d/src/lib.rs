@@ -22,10 +22,10 @@
 //! # Allocation and contact contract
 //!
 //! [`RapierSpatialQuery`] streams filtered BVH candidates directly into a nearest-hit
-//! comparison. Initial sphere penetration against `Ball`, `Cuboid`, `Capsule` and
-//! `HalfSpace` is resolved analytically without heap allocation, even for deep overlaps.
-//! Those contacts have zero travel. At ambiguous centers the adapter can use the opposite
-//! cast direction as the normal. Other shapes may use allocating Parry contact routines.
+//! comparison. Rays and sphere sweeps against `Ball`, `Capsule` and `HalfSpace` use
+//! allocation-free analytic intersections, including initial overlaps. `Cuboid` initial
+//! contacts are also analytic. Other sweeps and contact queries can allocate in Parry.
+//! Initial contacts report zero travel and a witness on the original surface.
 //! Custom filters and dispatchers must meet their own allocation budgets.
 //!
 //! Invalid origins, directions or distance limits produce a miss. Sphere radii must be
@@ -47,15 +47,17 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 use afterpose::{
-    CarrierId, RaycastHit, SpatialQuery, SphereCastResult, math::vec3_normalize_checked,
+    CarrierId, RaycastHit, SpatialQuery, SphereCastResult,
+    math::{sqrt_f64, vec3_normalize_checked},
 };
 use core::fmt;
 use glam::{Affine3A, Quat, Vec3};
+use rapier3d::glamx::DVec3;
 use rapier3d::math::{Pose, Vector};
 use rapier3d::parry::{
     bounding_volume::{Aabb, BoundingVolume},
     partitioning::{Bvh, BvhNodeIndex, TraversalAction},
-    query::{ShapeCastOptions, ShapeCastStatus, contact},
+    query::{ShapeCastOptions, ShapeCastStatus},
     shape::{Ball, TypedShape},
 };
 use rapier3d::prelude::{Collider, QueryPipeline, Ray, RigidBodyHandle};
@@ -76,8 +78,8 @@ pub fn body_handle_from_carrier_id(carrier_id: CarrierId) -> RigidBodyHandle {
 /// Equal distances are ordered by collider index, then generation. Replay
 /// requires the same handle assignments as the original physics tick.
 ///
-/// Initial sphere overlaps with balls, cuboids, capsules and half-spaces are
-/// resolved analytically without heap allocation, including deep penetration.
+/// Rays and sphere sweeps against balls, capsules and half-spaces, plus initial
+/// contacts with cuboids, are resolved analytically without heap allocation.
 /// Other shapes may invoke allocating Parry contact routines. User-provided
 /// filters and dispatchers are responsible for their own allocation behavior.
 #[derive(Clone, Copy)]
@@ -106,7 +108,7 @@ impl<'a> RapierSpatialQuery<'a> {
         ray: &Ray,
         radius: f32,
         max: f32,
-        mut cast: impl FnMut(&Collider, f32) -> Option<(f32, Vector, Vector)>,
+        mut cast: impl FnMut(&Collider, f32) -> Option<Hit>,
     ) -> Option<RaycastHit> {
         let bound = max.next_up().min(f32::MAX);
         let end = ray.point_at(bound);
@@ -121,7 +123,11 @@ impl<'a> RapierSpatialQuery<'a> {
             if !pipeline.filter.test(pipeline.bodies, handle, collider) {
                 return;
             }
-            let Some((distance, point, normal)) = cast(collider, bound) else {
+            // Resolve initial contacts before Parry, even for rays. A solid ray
+            // starting at a ball center or tangent to a plane can have no Parry normal.
+            let Some((distance, point, normal)) =
+                cast_candidate(collider, ray, radius, || cast(collider, bound))
+            else {
                 return;
             };
             if !(0.0..=max).contains(&distance) || !point.is_finite() {
@@ -181,84 +187,155 @@ fn visit(bvh: &Bvh, root: Option<BvhNodeIndex>, bounds: &Aabb, leaf: &mut impl F
     });
 }
 
-// Work in collider space before calling the dispatcher. A support-map cast
-// can enter EPA (and allocate) before it reports an initial penetration.
-fn initial_contact(collider: &Collider, ray: &Ray, radius: f32) -> Option<(Vector, Vector)> {
-    let pose = collider.position();
-    let p = pose.inverse_transform_point(ray.origin);
-    let radial = |center: Vector, r: f32| {
-        let delta = p - center;
-        let distance = delta.length();
-        if distance > r + radius {
-            return None;
+type Hit = (f32, Vector, Vector);
+
+// Solve |p + t*d| = r for the entry time. The projected cylinder direction
+// need not be unit length. Compute the chord from the closest approach instead
+// of subtracting two squared distances of the order of the cast length.
+fn radial_entry(p: DVec3, d: DVec3, r: f64) -> Option<f64> {
+    let speed2 = d.length_squared();
+    let approach = -p.dot(d);
+    if speed2 == 0. || approach <= 0. {
+        return None;
+    }
+    let mid = approach / speed2;
+    let chord2 = r * r - (p + d * mid).length_squared();
+    if chord2 < 0. {
+        return None;
+    }
+    let t = mid - sqrt_f64(chord2 / speed2);
+    (t >= 0.).then_some(t)
+}
+
+// A ball is a capsule with a zero-length segment. Use the union of the finite
+// cylinder and both end balls, then project back onto the uninflated surface.
+fn cast_capsule(
+    p: DVec3,
+    d: DVec3,
+    a: DVec3,
+    b: DVec3,
+    r: f64,
+    radius: f64,
+) -> Option<(f64, DVec3, DVec3)> {
+    let ab = b - a;
+    let len2 = ab.length_squared();
+    let fraction = |v: DVec3| if len2 == 0. { 0. } else { v.dot(ab) / len2 };
+    // A rounded projection subtracted from an axial point can leave a tiny
+    // axial residual. Project directly into the plane normal to the segment.
+    let radial = |v: DVec3| ab.cross(v.cross(ab)) / len2;
+    let project = |v: DVec3| {
+        let u = fraction(v - a);
+        if u <= 0. {
+            (a, v - a)
+        } else if u >= 1. {
+            (b, v - b)
+        } else {
+            (a + ab * u, radial(v - a))
         }
-        if distance == 0.0 {
-            return Some((ray.origin, -ray.dir));
-        }
-        let n = delta / distance;
-        Some((
-            pose.transform_point(center + n * r),
-            pose.transform_vector(n),
-        ))
     };
-    let (point, normal) = match collider.shape().as_typed_shape() {
-        TypedShape::Ball(ball) => return radial(Vector::ZERO, ball.radius),
-        TypedShape::Capsule(capsule) => {
-            // Rounding the center to f32 can swamp a tiny radial displacement
-            // with an axial error. Widen before subtracting either endpoint.
-            let a = capsule.segment.a.as_dvec3();
-            let ab = capsule.segment.b.as_dvec3() - a;
-            let p = p.as_dvec3();
-            let len2 = ab.length_squared();
-            let t = if len2 > 0.0 {
-                ((p - a).dot(ab) / len2).clamp(0., 1.)
-            } else {
-                0.
-            };
-            let center = a + ab * t;
-            let delta = p - center;
-            let distance = delta.length();
-            let r = f64::from(capsule.radius);
-            if distance > r + f64::from(radius) {
-                return None;
-            }
-            if distance == 0. {
-                return Some((ray.origin, -ray.dir));
-            }
-            let n = delta / distance;
-            ((center + n * r).as_vec3(), n.as_vec3())
+    let inflated = r + radius;
+    let (c, offset) = project(p);
+    let (t, c, offset) = if offset.length_squared() <= inflated * inflated {
+        (0., c, offset)
+    } else {
+        let t = if len2 == 0. {
+            radial_entry(p - a, d, inflated)?
+        } else {
+            let side = radial_entry(radial(p - a), radial(d), inflated)
+                .filter(|&t| (0.0..=1.0).contains(&fraction(p - a + d * t)));
+            [
+                side,
+                radial_entry(p - a, d, inflated),
+                radial_entry(p - b, d, inflated),
+            ]
+            .into_iter()
+            .flatten()
+            .reduce(f64::min)?
+        };
+        let (c, offset) = project(p + d * t);
+        (t, c, offset)
+    };
+    let n = offset.try_normalize().unwrap_or_else(|| {
+        if len2 == 0. {
+            -d
+        } else {
+            // An axial normal would leave the witness inside the cylinder.
+            let axis = ab.normalize();
+            axis.cross((-d).cross(axis))
+                .try_normalize()
+                .unwrap_or_else(|| axis.any_orthonormal_vector())
         }
+    });
+    Some((t, c + n * r, n))
+}
+
+fn cast_candidate(
+    collider: &Collider,
+    ray: &Ray,
+    radius: f32,
+    fallback: impl FnOnce() -> Option<Hit>,
+) -> Option<Hit> {
+    let pose = collider.position();
+    let translation = pose.translation.as_dvec3();
+    let p = ray.origin.as_dvec3() - translation;
+    let d = ray.dir.as_dvec3().normalize();
+    let radius = f64::from(radius);
+    let rotate = |v: Vector| pose.rotation.as_dquat().normalize() * v.as_dvec3();
+    let (t, point, normal) = match collider.shape().as_typed_shape() {
+        TypedShape::Ball(ball) => {
+            cast_capsule(p, d, DVec3::ZERO, DVec3::ZERO, ball.radius.into(), radius)?
+        }
+        TypedShape::Capsule(c) => cast_capsule(
+            p,
+            d,
+            rotate(c.segment.a),
+            rotate(c.segment.b),
+            c.radius.into(),
+            radius,
+        )?,
         TypedShape::HalfSpace(plane) => {
-            let distance = p.dot(plane.normal);
-            if distance > radius {
-                return None;
-            }
-            (p - plane.normal * distance, plane.normal)
+            let n = rotate(plane.normal).normalize();
+            let distance = p.dot(n);
+            let t = if distance <= radius {
+                0.
+            } else {
+                let approach = -d.dot(n);
+                if approach <= 0. {
+                    return None;
+                }
+                (distance - radius) / approach
+            };
+            let at = p + d * t;
+            (t, at - n * at.dot(n), n)
         }
         TypedShape::Cuboid(cuboid) => {
+            let p = pose.inverse_transform_point(ray.origin);
             let h = cuboid.half_extents;
             let closest = p.clamp(-h, h);
-            let delta = p - closest;
-            let distance = delta.length();
-            if distance > radius {
-                return None;
+            let delta = p.as_dvec3() - closest.as_dvec3();
+            if delta.length_squared() > radius * radius {
+                return fallback();
             }
-            if distance > 0.0 {
-                (closest, delta / distance)
-            } else if p == Vector::ZERO {
-                return Some((ray.origin, -ray.dir));
+            let (point, normal) = if let Some(n) = delta.try_normalize() {
+                (closest, n.as_vec3())
             } else {
-                // Interior or boundary. Pick the nearest face with stable ties.
-                let depth = h - p.abs();
-                let i = depth.min_position();
+                // Nearest face, including stable ties at the center.
+                let i = (h - p.abs()).min_position();
                 let mut n = Vector::ZERO;
-                n[i] = if p[i] < 0.0 { -1.0 } else { 1.0 };
-                (p + n * depth[i], n)
-            }
+                n[i] = if p[i] < 0. { -1. } else { 1. };
+                let mut point = p;
+                point[i] = n[i] * h[i];
+                (point, n)
+            };
+            return Some((
+                0.,
+                pose.transform_point(point),
+                pose.transform_vector(normal),
+            ));
         }
-        _ => return None,
+        _ => return fallback(),
     };
-    Some((pose.transform_point(point), pose.transform_vector(normal)))
+    Some((t as f32, (translation + point).as_vec3(), normal.as_vec3()))
 }
 
 fn project(collider: &Collider, ray: &Ray, boundary_normal: Vector) -> (Vector, Vector) {
@@ -276,8 +353,10 @@ fn project(collider: &Collider, ray: &Ray, boundary_normal: Vector) -> (Vector, 
     } else {
         ray.origin - p.point
     };
-    if vec3_normalize_checked(Vec3::from_array(delta.to_array())).is_some() {
-        (p.point, delta)
+    let scale = delta.abs().max_element();
+    if delta.is_finite() && scale > 0. {
+        let scaled = delta / scale;
+        (p.point, scaled / scaled.length())
     } else {
         (ray.origin, -ray.dir)
     }
@@ -304,8 +383,7 @@ impl SpatialQuery for RapierSpatialQuery<'_> {
                     .cast_ray_and_get_normal(collider.position(), &ray, bound, true)?;
             let t = hit.time_of_impact;
             let (point, normal) = if t == 0.0 {
-                initial_contact(collider, &ray, 0.)
-                    .unwrap_or_else(|| project(collider, &ray, hit.normal))
+                project(collider, &ray, hit.normal)
             } else {
                 (ray.point_at(t), hit.normal)
             };
@@ -330,16 +408,14 @@ impl SpatialQuery for RapierSpatialQuery<'_> {
         let ball = Ball::new(radius);
         let mut unsupported = false;
         let closest = self.closest(&ray, radius, max_distance, |collider, bound| {
-            if let Some((point, normal)) = initial_contact(collider, &ray, radius) {
-                return Some((0., point, normal));
-            }
             let pose = collider.position();
             let shape = collider.shape();
+            let relative = pose.inv_mul(&start);
             let hit = self
                 .pipeline
                 .dispatcher
                 .cast_shapes(
-                    &pose.inv_mul(&start),
+                    &relative,
                     pose.inverse_transform_vector(ray.dir),
                     shape,
                     &ball,
@@ -350,9 +426,17 @@ impl SpatialQuery for RapierSpatialQuery<'_> {
                     None
                 })?;
             let (point, normal) = if hit.status == ShapeCastStatus::PenetratingOrWithinTargetDist {
-                let exact = contact(pose, shape, &start, &ball, 0.0).ok().flatten();
+                let exact = self
+                    .pipeline
+                    .dispatcher
+                    .contact(&relative, shape, &ball, 0.0)
+                    .ok()
+                    .flatten();
                 if let Some(c) = exact {
-                    (c.point1, c.normal1)
+                    (
+                        pose.transform_point(c.point1),
+                        pose.transform_vector(c.normal1),
+                    )
                 } else {
                     project(collider, &ray, Vector::ZERO)
                 }
@@ -411,9 +495,13 @@ mod tests {
         assert_eq!(body_handle_from_carrier_id(id), handle);
     }
 
-    struct NoSweeps;
+    enum TestDispatcher {
+        NoSweeps,
+        Penetrating,
+    }
+    use TestDispatcher::NoSweeps;
 
-    impl QueryDispatcher for NoSweeps {
+    impl QueryDispatcher for TestDispatcher {
         fn intersection_test(
             &self,
             _: &Pose,
@@ -432,12 +520,23 @@ mod tests {
         }
         fn contact(
             &self,
-            _: &Pose,
+            relative: &Pose,
             _: &dyn Shape,
             _: &dyn Shape,
-            _: f32,
+            prediction: f32,
         ) -> Result<Option<Contact>, Unsupported> {
-            Err(Unsupported)
+            if matches!(self, Self::NoSweeps) {
+                return Err(Unsupported);
+            }
+            assert_eq!(prediction, 0.);
+            assert!((relative.translation - Vector::X * 0.25).length() < 1e-6);
+            Ok(Some(Contact::new(
+                Vector::Y,
+                Vector::ZERO,
+                Vector::Y,
+                -Vector::Y,
+                -0.25,
+            )))
         }
         fn closest_points(
             &self,
@@ -456,7 +555,19 @@ mod tests {
             _: &dyn Shape,
             _: ShapeCastOptions,
         ) -> Result<Option<ShapeCastHit>, Unsupported> {
-            Err(Unsupported)
+            if matches!(self, Self::NoSweeps) {
+                return Err(Unsupported);
+            }
+            Ok(Some(ShapeCastHit {
+                time_of_impact: 0.,
+                status: ShapeCastStatus::PenetratingOrWithinTargetDist,
+                witness1: Vector::ZERO,
+                witness2: Vector::ZERO,
+                normal1: Vector::ZERO,
+                normal2: Vector::ZERO,
+                subshape1: 0,
+                subshape2: 0,
+            }))
         }
         fn cast_shapes_nonlinear(
             &self,
@@ -470,6 +581,170 @@ mod tests {
         ) -> Result<Option<ShapeCastHit>, Unsupported> {
             Err(Unsupported)
         }
+    }
+
+    #[test]
+    fn penetrating_recovery_uses_custom_contact_in_collider_space() {
+        let mut world = PhysicsWorld::new();
+        world.insert_collider(
+            ColliderBuilder::cylinder(1., 1.)
+                .rotation(Vector::Z * core::f32::consts::FRAC_PI_2)
+                .translation(Vector::X * 3.),
+            None,
+        );
+        world.step();
+        let mut pipeline = world.query_pipeline();
+        pipeline.dispatcher = &TestDispatcher::Penetrating;
+        let query = RapierSpatialQuery::new(pipeline);
+        let SphereCastResult::Hit(hit) =
+            query.cast_sphere(Vec3::new(3., 0.25, 0.), 0.2, Vec3::NEG_Z, 1.)
+        else {
+            panic!()
+        };
+        assert_eq!(hit.distance, 0.);
+        assert!(hit.point.abs_diff_eq(Vec3::X * 2., 1e-6));
+        assert!(hit.normal.abs_diff_eq(Vec3::NEG_X, 1e-6));
+    }
+
+    #[test]
+    fn shallow_compound_interior_keeps_surface_normal() {
+        let mut world = PhysicsWorld::new();
+        world.insert_collider(
+            ColliderBuilder::compound(vec![(Pose::IDENTITY, SharedShape::cuboid(1., 1., 1.))]),
+            None,
+        );
+        world.step();
+        let query = RapierSpatialQuery::new(world.query_pipeline());
+        let hit = query
+            .cast_ray(Vec3::X * 1f32.next_down(), Vec3::Y, 1.)
+            .unwrap();
+        assert_eq!(
+            (hit.distance, hit.point, hit.normal),
+            (0., Vec3::X, Vec3::X)
+        );
+    }
+
+    #[test]
+    fn concentric_cuboid_and_axial_capsule_project_to_boundary() {
+        for (shape, radius, origin) in [
+            (ColliderBuilder::cuboid(0.25, 1., 2.), 0.25, Vec3::ZERO),
+            (ColliderBuilder::capsule_y(1., 0.5), 0.5, Vec3::ZERO),
+            (ColliderBuilder::capsule_y(0.4, 0.5), 0.5, Vec3::Y * 0.01),
+        ] {
+            let mut world = PhysicsWorld::new();
+            world.insert_collider(shape, None);
+            world.step();
+            let q = RapierSpatialQuery::new(world.query_pipeline());
+            let ray = q.cast_ray(origin, Vec3::NEG_Y, 0.).unwrap();
+            assert_eq!(ray.distance, 0.);
+            assert_eq!(ray.normal.y, 0.);
+            assert_eq!(ray.point, origin + ray.normal * radius);
+            assert_eq!(
+                q.cast_sphere(origin, 0.1, Vec3::NEG_Y, 0.),
+                SphereCastResult::Hit(ray)
+            );
+        }
+    }
+
+    #[test]
+    fn analytic_sweeps_bypass_dispatcher_and_preserve_surface_witnesses() {
+        for (shape, origin, dir, distance, point, normal) in [
+            (
+                ColliderBuilder::ball(1.),
+                Vec3::X * 10000.,
+                Vec3::NEG_X,
+                9998.75,
+                Vec3::X,
+                Vec3::X,
+            ),
+            (
+                ColliderBuilder::ball(1.).translation(Vector::X * 10000.),
+                Vec3::ZERO,
+                Vec3::X,
+                9998.75,
+                Vec3::X * 9999.,
+                Vec3::NEG_X,
+            ),
+            (
+                ColliderBuilder::ball(1.),
+                Vec3::new(-2., 1.25, 0.),
+                Vec3::X,
+                2.,
+                Vec3::Y,
+                Vec3::Y,
+            ),
+            (
+                ColliderBuilder::capsule_y(1., 0.5),
+                Vec3::new(2., 0.5, 0.),
+                Vec3::NEG_X,
+                1.25,
+                Vec3::new(0.5, 0.5, 0.),
+                Vec3::X,
+            ),
+            (
+                ColliderBuilder::capsule_y(1., 0.5),
+                Vec3::new(-2., 1.75, 0.),
+                Vec3::X,
+                2.,
+                Vec3::Y * 1.5,
+                Vec3::Y,
+            ),
+            (
+                ColliderBuilder::capsule_y(0., 0.5),
+                Vec3::Y,
+                Vec3::NEG_Y,
+                0.25,
+                Vec3::Y * 0.5,
+                Vec3::Y,
+            ),
+            (
+                ColliderBuilder::new(SharedShape::halfspace(Vector::Y)),
+                Vec3::Y,
+                Vec3::NEG_Y,
+                0.75,
+                Vec3::ZERO,
+                Vec3::Y,
+            ),
+        ] {
+            let mut world = PhysicsWorld::new();
+            world.insert_collider(shape, None);
+            world.step();
+            let mut pipeline = world.query_pipeline();
+            pipeline.dispatcher = &NoSweeps;
+            let q = RapierSpatialQuery::new(pipeline);
+            let SphereCastResult::Hit(hit) = q.cast_sphere(origin, 0.25, dir, distance) else {
+                panic!("miss from {origin:?}")
+            };
+            assert_eq!(
+                (hit.distance, hit.point, hit.normal),
+                (distance, point, normal)
+            );
+            assert_eq!(
+                q.cast_sphere(origin, 0.25, dir, distance.next_down()),
+                SphereCastResult::Miss
+            );
+            assert_eq!(
+                q.cast_sphere(origin, 0.25, -dir, distance),
+                SphereCastResult::Miss
+            );
+        }
+    }
+
+    #[test]
+    fn tangent_halfspace_ray_starts_in_contact() {
+        let mut world = PhysicsWorld::new();
+        world.insert_collider(
+            ColliderBuilder::new(SharedShape::halfspace(Vector::Y)),
+            None,
+        );
+        world.step();
+        let q = RapierSpatialQuery::new(world.query_pipeline());
+        let hit = q.cast_ray(Vec3::Z, Vec3::X, 0.).unwrap();
+        assert_eq!(
+            (hit.distance, hit.point, hit.normal),
+            (0., Vec3::Z, Vec3::Y)
+        );
+        assert!(q.cast_ray(Vec3::Y, Vec3::X, 1.).is_none());
     }
 
     fn floor() -> ColliderBuilder {
@@ -589,7 +864,7 @@ mod tests {
             };
             assert_eq!(hit.distance, 0.);
             if x == 0. {
-                assert_eq!((hit.point, hit.normal), (origin, Vec3::Y));
+                assert_eq!((hit.point, hit.normal), (center + Vec3::Y, Vec3::Y));
             } else {
                 assert_eq!((hit.point, hit.normal), (center + Vec3::X, Vec3::X));
             }
@@ -631,7 +906,7 @@ mod tests {
             (0., Vec3::X, Vec3::X)
         );
         let center = query.cast_ray(Vec3::ZERO, -Vec3::Y, 0.).unwrap();
-        assert_eq!((center.point, center.normal), (Vec3::ZERO, Vec3::Y));
+        assert_eq!((center.point, center.normal), (Vec3::Y, Vec3::Y));
         world.insert_collider(
             ColliderBuilder::cuboid(1., 1., 1.).translation(Vector::X * 4.),
             None,

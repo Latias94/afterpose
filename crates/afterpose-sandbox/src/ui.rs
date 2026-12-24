@@ -54,18 +54,20 @@ pub struct Studio {
     pub playing: bool,
     pub error: Option<String>,
     scale: f32,
-    solver_us: f64,
+    update_us: f64,
     drawer_open: bool,
+    max_buffer_size: u64,
 }
 impl Studio {
-    pub fn new(kind: Kind) -> Self {
+    pub fn new(kind: Kind, max_buffer_size: u64) -> Self {
         Self {
+            max_buffer_size,
             scene: Scene::new(kind),
             camera: Camera::new(kind),
             panel_width: 310.,
             playing: true,
             scale: 1.,
-            solver_us: 0.,
+            update_us: 0.,
             drawer_open: false,
             layers: Layers {
                 bones: true,
@@ -79,7 +81,7 @@ impl Studio {
     pub fn advance(&mut self, dt: f32) {
         let start = crate::seconds();
         self.scene.step(dt);
-        self.solver_us = (crate::seconds() - start) * 1e6;
+        self.update_us = (crate::seconds() - start) * 1e6;
     }
     pub fn select(&mut self, scene: Scene) {
         self.error = None;
@@ -221,11 +223,11 @@ impl Studio {
             section(ui, "PLAYBACK");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
-                    RichText::new(format!("{:.0} µs", self.solver_us))
+                    RichText::new(format!("{:.0} µs", self.update_us))
                         .monospace()
                         .color(CYAN),
                 )
-                .on_hover_text("Solver time per tick");
+                .on_hover_text("Scene update time per tick");
             });
         });
         ui.horizontal(|ui| {
@@ -271,17 +273,28 @@ impl Studio {
         }
         divider(ui);
         section(ui, "DISPLAY");
+        let can_shade = self.scene.can_shade(self.max_buffer_size);
         egui::Grid::new("layers")
             .num_columns(2)
             .spacing([12., 4.])
             .show(ui, |ui| {
-                ui.checkbox(&mut self.layers.bones, "Shaded Bones");
+                if can_shade {
+                    ui.checkbox(&mut self.layers.bones, "Shaded Bones");
+                } else {
+                    ui.add_enabled(false, egui::Checkbox::new(&mut false, "Shaded Bones"));
+                }
                 ui.checkbox(&mut self.layers.axes, "Joint Axes");
                 ui.end_row();
                 ui.checkbox(&mut self.layers.debug, "Debug Gizmos");
                 ui.checkbox(&mut self.layers.terrain, "Terrain/Colliders");
                 ui.end_row();
             });
+        if !can_shade {
+            ui.colored_label(
+                AMBER,
+                "Wireframe only. Shaded joints exceed the GPU buffer limit.",
+            );
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             ui.add_space(12.);
@@ -600,7 +613,7 @@ mod tests {
     fn narrow_drawer_toggles_and_paused_roll_updates_before_playback() {
         assert_eq!(SPACES, ["World", "CharacterRoot", "CenterBone"]);
         let ctx = context();
-        let mut studio = Studio::new(Kind::Arm);
+        let mut studio = Studio::new(Kind::Arm, u64::MAX);
         studio.advance(0.5);
         studio.playing = false;
         let render = |studio: &mut Studio, events| {
@@ -641,7 +654,7 @@ mod tests {
     #[test]
     fn shortcuts_step_and_canvas_input() {
         let ctx = context();
-        let mut studio = Studio::new(Kind::Cut);
+        let mut studio = Studio::new(Kind::Cut, u64::MAX);
         studio.advance(1. / 60.);
         frame(&ctx, &mut studio, vec![]);
         assert!((studio.panel_width - 310.).abs() < 1.);

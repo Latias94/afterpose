@@ -464,6 +464,12 @@ struct FrameState {
 }
 
 #[derive(Clone, Copy, PartialEq)]
+enum Stance {
+    Steady,
+    FromClip,
+}
+
+#[derive(Clone, Copy, PartialEq)]
 enum Branch {
     Canonical,
     Predicted,
@@ -474,6 +480,7 @@ enum Branch {
 fn step_full_frame<Q: SpatialQuery>(
     tick: usize,
     branch: Branch,
+    stance: Stance,
     rig: &HumanoidRig,
     db: &MotionDatabase,
     bundle: &PipelineBundle,
@@ -538,6 +545,13 @@ fn step_full_frame<Q: SpatialQuery>(
     pipe.stage(|_, p, dt| inert_state.update(&bundle.inert_cfg, p, None, dt));
     pipe.refresh_models();
 
+    let contacts = match stance {
+        Stance::Steady => [Some(true); 2],
+        Stance::FromClip => {
+            let bits = db.pose_store().unwrap().contacts(frame).unwrap();
+            [1, 2].map(|mask| Some(bits & mask != 0))
+        }
+    };
     let plan = pipe.stage(|s, p, dt| {
         probe_foot_planting(
             s,
@@ -545,7 +559,7 @@ fn step_full_frame<Q: SpatialQuery>(
             &bundle.foot_cfg,
             foot_state,
             query,
-            [Some(true), Some(true)],
+            contacts,
             dt,
             &mut NoopDebugSink,
         )
@@ -746,6 +760,15 @@ fn check_history(tick: usize, field: &str, actual: serde_json::Value, expected: 
 
 #[test]
 fn full_seven_stage_pipeline_with_rapier_elevator_and_exact_rollback() {
+    check_rollback(Stance::Steady, 60);
+}
+
+#[test]
+fn alternating_clip_contacts_release_and_relock_both_feet_on_replay() {
+    check_rollback(Stance::FromClip, 120);
+}
+
+fn check_rollback(stance: Stance, end: usize) {
     let rig = build_humanoid();
     let db = build_locomotion_db(&rig);
     let bundle = build_bundle(&rig);
@@ -764,7 +787,7 @@ fn full_seven_stage_pipeline_with_rapier_elevator_and_exact_rollback() {
         ang: AngularVelocityState::new(&rig.skeleton),
         pose: Pose::from_rest(&rig.skeleton),
     };
-    let mut reference = Vec::<ReferenceTick>::with_capacity(60);
+    let mut reference = Vec::<ReferenceTick>::with_capacity(end);
     let mut run = |state: &mut FrameState, ticks: core::ops::Range<usize>, branch: Branch| {
         // Rebuild the same physics history for each independent run or suffix.
         let mut elevator = WorldElevator::new();
@@ -778,6 +801,7 @@ fn full_seven_stage_pipeline_with_rapier_elevator_and_exact_rollback() {
             let (entered, gameplay) = step_full_frame(
                 tick,
                 branch,
+                stance,
                 &rig,
                 &db,
                 &bundle,
@@ -810,7 +834,7 @@ fn full_seven_stage_pipeline_with_rapier_elevator_and_exact_rollback() {
             }
             assert!(skin.iter().all(|m| m.is_finite()));
             assert!(state.pose.locals().iter().all(|t| t.is_finite()));
-            if branch != Branch::Predicted {
+            if stance == Stance::Steady && branch != Branch::Predicted {
                 let lock = state.foot.foot_locks[0];
                 assert!(lock.locked);
                 let platform = elevator
@@ -839,12 +863,14 @@ fn full_seven_stage_pipeline_with_rapier_elevator_and_exact_rollback() {
     };
 
     let mut canonical = initial.clone();
-    let hash_a = run(&mut canonical, 0..60, Branch::Canonical);
+    let hash_a = run(&mut canonical, 0..end, Branch::Canonical);
     assert_eq!(canonical.matcher.current_clip(), Some(1));
-    let hash_b = run(&mut initial.clone(), 0..60, Branch::Canonical);
+    let hash_b = run(&mut initial.clone(), 0..end, Branch::Canonical);
     assert_eq!(hash_a, hash_b, "deterministic full-pipeline bit-hash drift");
     #[cfg(feature = "deterministic")]
-    assert_eq!(hash_a, (GOLDEN_FULL_PIPELINE_HASH, GOLDEN_ROLLING_HASH));
+    if stance == Stance::Steady {
+        assert_eq!(hash_a, (GOLDEN_FULL_PIPELINE_HASH, GOLDEN_ROLLING_HASH));
+    }
 
     let mut state = initial;
     run(&mut state, 0..20, Branch::Canonical);
@@ -856,7 +882,7 @@ fn full_seven_stage_pipeline_with_rapier_elevator_and_exact_rollback() {
     let look = state.look;
     let ang = state.ang.clone();
     let snap_pose = state.pose.clone();
-    run(&mut state, 20..60, Branch::Predicted);
+    run(&mut state, 20..end, Branch::Predicted);
     assert_eq!(state.matcher.current_clip(), Some(0));
     assert_ne!(state.traj, canonical.traj);
     let pred_pose_before_rollback = state.pose.clone();
@@ -885,7 +911,36 @@ fn full_seven_stage_pipeline_with_rapier_elevator_and_exact_rollback() {
         snap_pose.model_if_synced(rig.l_ankle).unwrap()
     );
 
-    run(&mut state, 20..60, Branch::Replay);
+    run(&mut state, 20..end, Branch::Replay);
+    if stance == Stance::FromClip {
+        // check_replay compared every restored tick with this history. Require two
+        // acquisitions separated by a release on each side in the suffix itself.
+        for side in 0..2 {
+            let mut previous = reference[19].foot.foot_locks[side].locked;
+            let mut acquisitions = 0;
+            let mut releases = 0;
+            for sample in &reference[20..] {
+                let bits = db
+                    .pose_store()
+                    .unwrap()
+                    .contacts(sample.matcher.current_frame().unwrap())
+                    .unwrap();
+                let lock = sample.foot.foot_locks[side];
+                assert_eq!(lock.prev_input_contact, bits & (1 << side) != 0);
+                if lock.locked {
+                    assert!(lock.prev_input_contact && lock.carrier_id.is_some());
+                    acquisitions += usize::from(!previous);
+                } else {
+                    releases += usize::from(previous && !lock.prev_input_contact);
+                }
+                previous = lock.locked;
+            }
+            assert!(
+                acquisitions >= 2 && releases >= 1,
+                "side {side}: {acquisitions} locks and {releases} releases"
+            );
+        }
+    }
     assert_eq!(state.traj, canonical.traj);
     assert_eq!(state.matcher, canonical.matcher);
     assert_eq!(state.inert, canonical.inert);

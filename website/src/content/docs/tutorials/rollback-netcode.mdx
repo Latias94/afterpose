@@ -39,6 +39,14 @@ impl Tick {
 
 At the Stage 6 boundary, save with `ring[slot].copy_from(&live)`. Restore with `live.copy_from(&ring[slot])`. Also rewind the host's clip clock, root motion, inputs and entity state. `Pose::copy_from` includes model caches and both dirty maps. `MatcherState::try_copy_from` can reject incompatible history capacities. The predictor's continuous rotation branch matters on turns past 180°.
 
+`Pose::copy_from` works in memory. `Pose` does not implement `serde` serialization directly. For a portable snapshot, encode `root` and DFS `locals` with the rig version. Restore them with `reset_from_locals` and rebuild FK with `refresh_all`.
+
+## Preserve solver inputs
+
+Use `ChainIkInitMode::Deterministic` for authoritative rollback and side-by-side solver comparisons. Each solve starts from fresh input locals. If you choose `ChainIkInitMode::Incremental`, give each chain a dedicated `SolverScratch` and save and restore both `chain` and `rotations` with each checkpoint. Otherwise a future tick can supply the starting rotations for a replayed tick. For Tree FABRIK, reserve scratch for the sum of joints across all active branches.
+
+A teleport creates a new trajectory. After `predictor.reset()`, assign `predictor.position` and `predictor.facing` from the destination world transform, especially when spawning away from the origin. Record the teleport at its original tick.
+
 ## Replay ground contacts
 
 Bind each tick to its historical physics view. For unchanged probes you can store ordered ray and sphere responses separately, with the carrier transforms from that tick. This recording represents two unsupported ankle sweeps, each followed by a single missed ray on a rig without toe bones.
@@ -55,7 +63,7 @@ Pass `&replay` to `probe_foot_planting`. Create a fresh cursor for each replay. 
 
 ## Replay a floating-origin shift
 
-Store the origin with each slot. When replay crosses a rebase, apply `delta = -origin_shift` to the restored pose, foot planting and trajectory predictor via `shift_origin(delta)` at the original tick. Keep recorded hit points and carrier transforms in that tick's coordinates. Leave live display particles alone during replay. If the display origin itself changes, call `particles.shift_origin(&springs, delta)` once and bring both comparison poses into that frame. See [host engine integration](../host-engine-integration/#rebase-a-floating-origin).
+Store the origin with each slot. When replay crosses a rebase, compute `origin_shift = new_origin - old_origin` and apply `delta = -origin_shift` to the restored pose, foot planting and trajectory predictor via `shift_origin(delta)` at the original tick. Keep recorded hit points and carrier transforms in that tick's coordinates. Leave live display particles alone during replay. If the display origin itself changes, call `particles.shift_origin(&springs, delta)` once and bring both comparison poses into that frame. See [host engine integration](../host-engine-integration/#rebase-a-floating-origin).
 
 ## Correct the displayed pose
 

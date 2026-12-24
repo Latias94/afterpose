@@ -7,7 +7,7 @@
 
 use super::{
     align_plane, arc, correct, is_invertible_affine, norm, position, preview_model, preview_parent,
-    try_invert_affine_fast, weighted_correction,
+    try_invert_affine_fast, weighted_correction, wide_cross, wide_dot,
 };
 use crate::math::*;
 use crate::{BoneId, Pose, Radians, Skeleton};
@@ -75,7 +75,9 @@ pub fn apply_end_effector_rotation(
             *axis = -*axis;
         }
     }
-    let desired = extract_rotation_or_identity(basis);
+    let Some(desired) = strict_rotation(basis) else {
+        return false;
+    };
     let current = local.rotation;
     let relative = quat_mul(desired, current.conjugate());
     let delta = quat_abs(relative);
@@ -89,6 +91,32 @@ pub fn apply_end_effector_rotation(
     }
     pose.set_local_rotation(skeleton, bone, local.rotation);
     true
+}
+
+// Check the relative volume before narrowing the orthogonal frame. This also
+// rejects a reflection whose sign is no longer reliable in the pulled-back basis.
+fn strict_rotation(basis: Mat3A) -> Option<Quat> {
+    let normalize = |v| {
+        let len = sqrt_f64(wide_dot(v, v));
+        (len > 0.0).then(|| v.map(|x| x / len))
+    };
+    let [x, y, z] = basis.to_cols_array_2d().map(|c| c.map(f64::from));
+    let x = normalize(x)?;
+    let y = normalize(y)?;
+    let z = normalize(z)?;
+    let normal = wide_cross(x, y);
+    let volume = wide_dot(normal, z);
+    if volume.abs() <= f64::from(EPS) {
+        return None;
+    }
+    // Preserve the original rounding when ordinary Gram-Schmidt is safe.
+    if volume.abs() > 1e-3 {
+        return Some(extract_rotation_or_identity(basis));
+    }
+    let y = normalize(wide_cross(normal, x))?;
+    let z = normalize(normal)?.map(|c| c * volume.signum());
+    let orthogonal = Mat3A::from_cols_array_2d(&[x, y, z].map(|v| v.map(|c| c as f32)));
+    Some(extract_rotation_or_identity(orthogonal))
 }
 
 /// A three-joint path and the model-space goal for its terminal joint.
@@ -439,6 +467,26 @@ fn apply(skeleton: &Skeleton, pose: &mut Pose, params: &TwoBoneIkParams, range: 
 mod tests {
     use super::*;
     use crate::ik::tests::*;
+    #[test]
+    fn ill_conditioned_effector_pullback_rejects_without_writing() {
+        let s = chain(Vec3::Y);
+        let mut pose = Pose::from_rest(&s);
+        pose.set_root(Affine3A::from_scale(Vec3::new(1e-9, 1., 1.)));
+        let bone = BoneId(0);
+        pose.set_local_rotation(&s, bone, quat_from_axis_angle(Vec3::X, 0.3));
+        let before = pose.local(bone);
+        let cached = pose.model_if_synced(bone);
+        assert!(!apply_end_effector_rotation(
+            &s,
+            &mut pose,
+            bone,
+            quat_from_axis_angle(Vec3::Z, 0.7),
+            1.
+        ));
+        assert_eq!(pose.local(bone), before);
+        assert_eq!(pose.model_if_synced(bone), cached);
+    }
+
     fn params(target: Vec3) -> TwoBoneIkParams {
         TwoBoneIkParams {
             start: BoneId(0),

@@ -205,10 +205,18 @@ impl Scene {
             project(&mut c.raw);
         }
     }
-    pub fn draw(&mut self, out: &mut Geometry, layers: &Layers) {
-        out.skeleton(&mut self.rig, false, layers.bones, layers.axes);
+    pub fn can_shade(&self, limit: u64) -> bool {
+        let mut joints = self.rig.skeleton.len();
+        if let Demo::Cut(c) = &self.demo {
+            joints += c.raw.skeleton.len();
+        }
+        Geometry::shading_fits(joints, &self.debug, &self.environment, limit)
+    }
+    pub fn draw(&mut self, out: &mut Geometry, layers: &Layers, limit: u64) {
+        let shaded = layers.bones && self.can_shade(limit);
+        out.skeleton(&mut self.rig, false, shaded, layers.axes);
         if let Demo::Cut(c) = &mut self.demo {
-            out.skeleton(&mut c.raw, true, layers.bones, layers.axes);
+            out.skeleton(&mut c.raw, true, shaded, layers.axes);
         }
         if layers.debug {
             out.append(&self.debug);
@@ -371,6 +379,7 @@ impl Reach {
         g.ring(p, m.transform_vector3(Vec3::X), 0.075, MINT);
         g.ring(center, Vec3::Z, 0.198, [1., 0.53, 0.1, 0.55]);
         g.orb(target, 0.036, AMBER);
+        let shoulder = r.pos(arm.shoulder);
         let q = shoulder + pole * 0.39;
         g.draw_line(r.pos(arm.elbow), q, VIOLET);
         g.draw_sphere(q, 0.041, VIOLET);
@@ -379,7 +388,7 @@ impl Reach {
             vec3(0.23, 0.65, 0.07),
             format!(
                 "Reach  {:.0}%    Roll  {:+.0}°",
-                target.distance(r.pos(arm.shoulder)) / 0.575 * 100.,
+                target.distance(shoulder) / 0.575 * 100.,
                 roll.to_degrees()
             ),
         )
@@ -566,8 +575,16 @@ impl Look {
             dt,
         );
         let forward = self.state.previous_rotation * Vec3::Z;
-        g.draw_cone(p, Vec3::Z, yaw, 0.28, [0.28, 0.4, 1., 0.47]);
-        g.draw_cone(p, Vec3::Z, pitch, 0.4, [0., 0.8, 1., 0.6]);
+        for (axis, limit, color) in [(Vec3::X, yaw, VIOLET), (Vec3::Y, pitch, CYAN)] {
+            g.arc(
+                p,
+                Vec3::Z * 0.4,
+                axis * 0.4,
+                -limit.get(),
+                limit.get(),
+                color,
+            );
+        }
         g.ring(
             vec3(p.x, target.y, p.z),
             Vec3::Y,
@@ -1259,6 +1276,34 @@ impl Motion {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pole_follows_coupled_shoulder() {
+        let mut scene = Scene::new(Kind::Arm);
+        let arm = scene.rig.body.unwrap().arms[0];
+        let rest = scene.rig.pos(arm.shoulder);
+        scene.step(0.0);
+        let shoulder = scene.rig.pos(arm.shoulder);
+        assert_ne!(rest, shoulder);
+        let (start, end) = scene.debug.line_segments(VIOLET).next().unwrap();
+        assert_eq!(start, scene.rig.pos(arm.elbow));
+        assert_eq!(end, shoulder + vec3(0., -1., -0.43) * 0.39);
+    }
+
+    #[test]
+    fn look_limits_span_independent_planes() {
+        let mut scene = Scene::new(Kind::Look);
+        scene.step(0.0);
+        let head = scene.rig.pos(scene.rig.body.unwrap().head);
+        for (color, axis, degrees) in [(VIOLET, Vec3::X, 65f32), (CYAN, Vec3::Y, 32.)] {
+            let mut arc = scene.debug.line_segments(color);
+            let (s, c) = afterpose::math::sin_cos(degrees.to_radians());
+            let start = arc.next().unwrap().0 - head;
+            let end = arc.last().unwrap().1 - head;
+            assert!(start.abs_diff_eq((Vec3::Z * c - axis * s) * 0.4, 1e-6));
+            assert!(end.abs_diff_eq((Vec3::Z * c + axis * s) * 0.4, 1e-6));
+        }
+    }
+
     #[test]
     fn roll_plan_transfers_twist_without_changing_world_wrist() {
         let mut scene = Scene::new(Kind::Arm);
