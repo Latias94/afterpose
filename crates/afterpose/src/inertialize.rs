@@ -836,6 +836,61 @@ impl InertializerState {
         self.skipped_ticks = 0;
     }
 
+    /// Replace the captured pose and velocity history with an externally driven pose
+    /// (such as a ragdoll before blending back into animation) without mutating `locals`
+    /// or allocating.
+    ///
+    /// Clears any active transition and skipped-tick debt so an immediate
+    /// [`Self::trigger_transition`] starts from `locals` and optional analytic
+    /// `velocities` rather than a stale pre-handoff animation frame. Supply finite
+    /// transforms with unit rotations in DFS order.
+    ///
+    /// ```
+    /// use afterpose::{JointVelocity, SkeletonBuilder, Transform, inertialize::*};
+    /// use glam::Vec3;
+    ///
+    /// let mut builder = SkeletonBuilder::new(Default::default());
+    /// builder.add_bone(None, Transform::IDENTITY);
+    /// let (rig, _) = builder.build()?;
+    /// let config = InertializerConfig::default();
+    /// let mut history = InertializerState::new(&rig, config.mode);
+    ///
+    /// // Resume from a ragdoll pose at x = 2.0 into a get-up clip starting at x = 0.0.
+    /// let ragdoll = [Transform::from_translation(Vec3::X * 2.0)];
+    /// let velocity = [JointVelocity { linear: Vec3::X, angular: Vec3::ZERO }];
+    /// history.seed_current_pose(&ragdoll, Some(&velocity));
+    /// let mut getup = [Transform::IDENTITY];
+    /// history.trigger_transition(&config, &getup, None, None);
+    /// history.update_locals(&config, &mut getup, None, 1.0 / 60.0);
+    /// assert!(getup[0].translation.x > 1.5);
+    /// # Ok::<(), afterpose::SkeletonError>(())
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics before mutating state if `locals` or `velocities` does not match the
+    /// skeleton length.
+    pub fn seed_current_pose(
+        &mut self,
+        locals: &[Transform],
+        velocities: Option<&[JointVelocity]>,
+    ) {
+        assert_eq!(locals.len(), self.bones.len());
+        if let Some(v) = velocities {
+            assert_eq!(v.len(), self.bones.len());
+        }
+        for (i, bone) in self.bones.iter_mut().enumerate() {
+            let sample = Sample::input(locals[i], velocities.map(|v| v[i]), None, 0.0);
+            bone.previous = sample;
+            bone.output = sample;
+            bone.transition = Transition::Inactive;
+        }
+        self.clock = Clock::default();
+        self.active = false;
+        self.has_prev_input = true;
+        self.skipped_ticks = 0;
+    }
+
     /// Whether any bones are still transitioning at the last sampled frame.
     pub fn is_active(&self) -> bool {
         self.active
@@ -2123,5 +2178,104 @@ mod tests {
             std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| state.copy_from(&other)));
         assert!(result.is_err());
         assert_eq!(state, before);
+    }
+
+    #[test]
+    fn seed_current_pose_clears_stale_history_and_inherits_velocity() {
+        extern crate std;
+        let dt = 1.0 / 60.0;
+        for mode in [TransitionMode::Spring, TransitionMode::DeadBlend] {
+            let config = InertializerConfig {
+                mode,
+                default_halflife: 0.15,
+                ..Default::default()
+            };
+            let mut state = InertializerState::new(&rig(1), mode);
+            let mut old_anim = [Transform::from_translation(Vec3::X * -10.0)];
+            state.update_locals(&config, &mut old_anim, None, dt);
+            let mut cut_target = [Transform::from_translation(Vec3::X * -5.0)];
+            state.trigger_transition(&config, &cut_target, None, None);
+            state.update_locals(&config, &mut cut_target, None, dt);
+            if mode == TransitionMode::Spring {
+                state.fast_forward_spring_ticks(&config, 4, dt).unwrap();
+            }
+
+            let ragdoll = [Transform::from_translation(Vec3::X * 2.0)];
+            let still_vel = [JointVelocity::default()];
+            let moving_vel = [JointVelocity {
+                linear: Vec3::X * 6.0,
+                angular: Vec3::Y * 4.0,
+            }];
+
+            let mut state_still = state.clone();
+            state_still.seed_current_pose(&ragdoll, Some(&still_vel));
+            assert!(!state_still.is_active());
+
+            state.seed_current_pose(&ragdoll, Some(&moving_vel));
+            assert!(!state.is_active());
+
+            #[cfg(feature = "serde")]
+            {
+                let snap = InertializerSnapshot {
+                    bones: state.bones.clone(),
+                    mode: state.mode,
+                    clock: state.clock,
+                    active: state.active,
+                    has_prev_input: state.has_prev_input,
+                    skipped_ticks: state.skipped_ticks,
+                };
+                assert!(InertializerState::try_from(snap).is_ok());
+            }
+
+            let mut out_still = [Transform::IDENTITY];
+            let mut out_moving = [Transform::IDENTITY];
+            state_still.trigger_transition(&config, &out_still, None, None);
+            state.trigger_transition(&config, &out_moving, None, None);
+            assert!(state_still.is_active() && state.is_active());
+
+            state_still.update_locals(&config, &mut out_still, None, dt);
+            state.update_locals(&config, &mut out_moving, None, dt);
+
+            // Must blend from the seeded ragdoll pose (+2.0), never the stale pre-ragdoll (-5/-10).
+            assert!(
+                out_still[0].translation.x > 1.5 && out_still[0].translation.x < 2.0,
+                "mode={mode:?} got {}",
+                out_still[0].translation.x
+            );
+            // Positive +X seeded velocity must push the initial trajectory further right than zero velocity.
+            assert!(
+                out_moving[0].translation.x > out_still[0].translation.x + 0.05,
+                "mode={mode:?} moving={} still={}",
+                out_moving[0].translation.x,
+                out_still[0].translation.x
+            );
+            // Positive +Y seeded angular velocity must rotate away from identity compared to zero velocity.
+            assert!(
+                out_moving[0].rotation.y.abs() > out_still[0].rotation.y.abs() + 1e-3,
+                "mode={mode:?} moving_q={:?} still_q={:?}",
+                out_moving[0].rotation,
+                out_still[0].rotation
+            );
+        }
+
+        // Mismatched lengths panic before mutating state.
+        let (_, mut guarded) = seeded(TransitionMode::Spring);
+        let before = guarded.clone();
+        let bad_locals = [Transform::IDENTITY; 2];
+        let bad_vels = [JointVelocity::default(); 2];
+        assert!(
+            std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+                guarded.seed_current_pose(&bad_locals, None);
+            }))
+            .is_err()
+        );
+        assert_eq!(guarded, before);
+        assert!(
+            std::panic::catch_unwind(core::panic::AssertUnwindSafe(|| {
+                guarded.seed_current_pose(&[Transform::IDENTITY], Some(&bad_vels));
+            }))
+            .is_err()
+        );
+        assert_eq!(guarded, before);
     }
 }

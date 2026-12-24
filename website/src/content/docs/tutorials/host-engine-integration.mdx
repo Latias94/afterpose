@@ -185,6 +185,18 @@ impl SpatialQuery for Ground<'_> {
 
 The default `cast_sphere` returns `SphereCastResult::Unsupported`, enabling the ankle and optional toe dual-ray fallback. If the backend performed a sweep and found nothing, return `Miss` to stop probing. Test equal distances in reversed traversal order and [remove a moving carrier](../moving-platforms-foot-ik/) mid-stance.
 
+When adapting a custom physics backend, watch four query edge cases:
+
+- **Interior ray origins (`t == 0`)**: if the backend reports `-dir` when a ray starts inside a solid on a steep slope or stair lip, project the origin back to the surface so ankle alignment receives the true slope normal.
+- **Fractional sweeps and contact status**: convert `[0, 1]` sweep fractions into travel distance (`fraction * max_distance`), prefer the geometric surface normal over edge-biased contact normals on mesh seams, treat separating sweeps as `Miss`, and map backend validation errors to `None` / `Miss`.
+- **Multi-body self-exclusion**: if a character owns both an inner kinematic proxy and multiple hitbox or ragdoll bodies, exclude the character's collision layer in the broadphase or reject its body list inside a collector callback.
+- **Double-precision (`f64`) physics worlds**: keep a stepped `f64` reference origin (for example snapped to 256 m increments so rebases introduce no rounding error). Subtract that origin in `f64` before narrowing `Pose::root`, hit points and carrier translations to `f32`, add it back in `f64` inside `SpatialQuery` probes, and call `shift_origin(-delta)` on `afterpose` states whenever the reference origin steps.
+
+### Coordinate character controllers and ragdolls
+
+- **Character controllers**: let the kinematic controller own capsule movement, slope classification and moving-platform carry velocity. Gate `FootPlanting` locks off while airborne or unsupported, and feed the controller's **carry-subtracted relative velocity** into `afterpose-motion-matching`'s `TrajectoryPredictorState` so standing on a moving elevator does not trigger sprinting clips.
+- **Ragdoll handoff**: pass two consecutive `Pose` model frames when spawning a dynamic ragdoll so limbs inherit accurate linear and angular velocity. When blending back from a ragdoll into animation, map the physical bone subset back into locals (typically keeping rest bone lengths and scale), call `InertializerState::seed_current_pose(&locals, Some(&velocities))` to replace stale pre-ragdoll history, and immediately call `trigger_transition` into the recovery clip. For active ragdolls, drive physical joints from solved locals and run Stage 7 `SpringBone` afterward with limb capsules supplied as `ExternalSpringCollider`s.
+
 ## Connect grips, wind and scene colliders
 
 ### Solve position before orientation

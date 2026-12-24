@@ -27,8 +27,8 @@ use afterpose::spring_bone::{
     SpringRigBuilder, SpringRigState, step_spring_bones,
 };
 use afterpose::{
-    BoneAxis, CoordSystem, JointLimit, NoopDebugSink, Pose, Radians, RaycastFn, RaycastHit,
-    RecordedSpatialQuery, SolverScratch, SpatialQuery, SphereCastResult,
+    BoneAxis, CoordSystem, JointLimit, JointVelocity, NoopDebugSink, Pose, Radians, RaycastFn,
+    RaycastHit, RecordedSpatialQuery, SolverScratch, SpatialQuery, SphereCastResult,
 };
 use afterpose_motion_matching::{
     FeatureChannel, FeatureChannelKind, FeatureSchema, MatcherConfig, MatcherState,
@@ -453,6 +453,7 @@ fn all_core_solvers_perform_zero_heap_allocations_on_hot_path() {
     let mut restored_spring = SpringRigState::new(&spring_cfg);
     let mut restored_mm = MatcherState::new(&mm_cfg);
     let mut restored_traj = TrajectoryPredictorState::default();
+    let seed_vels = vec![JointVelocity::default(); skel.len()];
     assert_zero_allocs("rollback", || {
         restored_pose.copy_from(&pose);
         assert_eq!(restored_pose.locals(), pose.locals());
@@ -460,6 +461,8 @@ fn all_core_solvers_perform_zero_heap_allocations_on_hot_path() {
             .reset_to_rest(skel, Affine3A::IDENTITY)
             .unwrap();
         restored_pose.clone_from(&pose);
+        restored_inert.seed_current_pose(&alt_locals, None);
+        restored_inert.seed_current_pose(&alt_locals, Some(&seed_vels));
         restored_inert.copy_from(&inert_spring);
         assert_eq!(restored_inert, inert_spring);
         restored_inert.copy_from(&inert_dead);

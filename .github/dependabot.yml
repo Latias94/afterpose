@@ -4,6 +4,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # egui-wgpu 0.38 pins wgpu 30; re-enable major bumps when egui-wgpu adopts wgpu 31.
+      - dependency-name: wgpu
+        update-types: ['version-update:semver-major']
     groups:
       rust:
         patterns: ['*']
