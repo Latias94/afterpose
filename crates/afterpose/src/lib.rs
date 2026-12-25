@@ -69,6 +69,8 @@
 //! | [`retarget`] | Transfer model-space motion and IK goals between rigs | 1 |
 //! | [`pipeline`] | Gather, order modifiers and finalize a frame | Both |
 //! | [`inertialize`] | Preserve motion across clip changes | 1 |
+//! | [`warping`] | Align locomotion heading, stride and traversal endpoints | 1 |
+//! | [`hit_reaction`] | Recoil from impacts and recover from ragdoll poses | 1 |
 //! | [`spatial_query`] | Supply or replay ground hits and carrier transforms | 1, input |
 //! | [`foot_ik`] | Probe support and preserve planted feet | 1 |
 //! | [`ik`] | Couple torso and limbs, solve reach, aim and gaze | 1 |
@@ -132,6 +134,9 @@ pub mod constraint;
 pub mod debug;
 #[doc(alias = "foot-planting")]
 pub mod foot_ik;
+#[doc(alias = "ragdoll")]
+#[doc(alias = "physical-animation")]
+pub mod hit_reaction;
 #[doc(alias = "inverse-kinematics")]
 pub mod ik;
 #[doc(alias = "inertialization")]
@@ -154,6 +159,10 @@ pub mod spatial_query;
 #[doc(alias = "xpbd")]
 pub mod spring_bone;
 pub mod spring_damper;
+#[doc(alias = "stride-warping")]
+#[doc(alias = "orientation-warping")]
+#[doc(alias = "motion-warping")]
+pub mod warping;
 
 pub use debug::{DebugSink, NoopDebugSink};
 pub use limits::{JointLimit, SwingLimit};
