@@ -379,3 +379,333 @@ fn soak_one_million_frames() {
     assert_eq!(sim.spring.sim_ticks, 1_000_000);
     assert_eq!((info.count_total, info.bytes_total), (0, 0));
 }
+
+#[test]
+fn overflowed_fk_model_keeps_all_solvers_finite_and_unit() {
+    use afterpose::{
+        BoneAxis, CoordSystem, RaycastFn, RaycastHit,
+        angular_limit::{AngularVelocityConfig, AngularVelocityState, step_angular_velocity_limit},
+        foot_ik::{
+            FootPlantingConfig, FootPlantingState, LegConfig, apply_foot_planting_pelvis,
+            probe_foot_planting, solve_foot_planting_legs,
+        },
+        hit_reaction::{
+            HitImpulse, HitReactionConfig, HitReactionState, RagdollSnapshot, apply_hit_impulse,
+            blend_ragdoll_to_pose, capture_ragdoll_world_poses, step_hit_reaction,
+        },
+        math::quat_length_sq,
+        warping::{
+            MotionWarpConfig, MotionWarpTarget, MotionWarpWindow, OrientationWarpConfig,
+            OrientationWarpInput, StrideWarpConfig, StrideWarpInput, solve_orientation_warp,
+            solve_stride_warp, warp_root_transform,
+        },
+    };
+    use glam::Quat;
+
+    let mut b = SkeletonBuilder::new(CoordSystem::RH_Y_UP);
+    let root = b.add_bone(None, Transform::IDENTITY);
+    let pelvis = b.add_bone(
+        Some(root),
+        Transform::from_translation(Vec3::new(0.0, 0.96, 0.0)),
+    );
+    let l_hip = b.add_bone(
+        Some(pelvis),
+        Transform::from_translation(Vec3::new(-0.12, 0.0, 0.0)),
+    );
+    let l_knee = b.add_bone(
+        Some(l_hip),
+        Transform::from_translation(Vec3::new(0.0, -0.44, -0.04)),
+    );
+    let l_ankle = b.add_bone(
+        Some(l_knee),
+        Transform::from_translation(Vec3::new(0.0, -0.44, 0.04)),
+    );
+    let r_hip = b.add_bone(
+        Some(pelvis),
+        Transform::from_translation(Vec3::new(0.12, 0.0, 0.0)),
+    );
+    let r_knee = b.add_bone(
+        Some(r_hip),
+        Transform::from_translation(Vec3::new(0.0, -0.44, -0.04)),
+    );
+    let r_ankle = b.add_bone(
+        Some(r_knee),
+        Transform::from_translation(Vec3::new(0.0, -0.44, 0.04)),
+    );
+    let spine = b.add_bone(
+        Some(pelvis),
+        Transform::from_translation(Vec3::new(0.0, 0.25, 0.0)),
+    );
+    let head = b.add_bone(
+        Some(spine),
+        Transform::from_translation(Vec3::new(0.0, 0.35, 0.0)),
+    );
+    let hair = b.add_bone(
+        Some(head),
+        Transform::from_translation(Vec3::new(0.0, -0.15, 0.08)),
+    );
+    let (rig, remap) = b.build().expect("valid rig");
+    let m = |idx: u16| remap.old_to_new[idx as usize];
+    let (pelvis, l_hip, l_knee, l_ankle, r_hip, r_knee, r_ankle, spine, head, hair) = (
+        m(pelvis),
+        m(l_hip),
+        m(l_knee),
+        m(l_ankle),
+        m(r_hip),
+        m(r_knee),
+        m(r_ankle),
+        m(spine),
+        m(head),
+        m(hair),
+    );
+    let foot_cfg = FootPlantingConfig {
+        pelvis,
+        legs: [
+            LegConfig {
+                hip: l_hip,
+                knee: l_knee,
+                ankle: l_ankle,
+                ..Default::default()
+            },
+            LegConfig {
+                hip: r_hip,
+                knee: r_knee,
+                ankle: r_ankle,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let look_cfg = LookAtConfig {
+        bone: head,
+        forward_axis: BoneAxis::NegZ,
+        primary_axis: BoneAxis::PosY,
+        origin_offset: Vec3::ZERO,
+        primary_pos: Radians::from_degrees(65.0),
+        primary_neg: Radians::from_degrees(65.0),
+        secondary_pos: Radians::from_degrees(35.0),
+        secondary_neg: Radians::from_degrees(35.0),
+        damp_threshold: 0.7,
+        transition_duration: 0.2,
+        weight: 1.0,
+    };
+    let chain_cfg = ChainIkConfig {
+        joints: Box::new([
+            ChainIkJointConfig {
+                bone: l_hip,
+                limit: JointLimit::Cone {
+                    max_angle: Radians::from_degrees(80.0),
+                    local_frame: Quat::IDENTITY,
+                },
+                weight: 1.0,
+            },
+            ChainIkJointConfig {
+                bone: l_knee,
+                limit: JointLimit::Hinge {
+                    min_angle: Radians::from_degrees(-5.0),
+                    max_angle: Radians::from_degrees(135.0),
+                    local_frame: Quat::IDENTITY,
+                },
+                weight: 1.0,
+            },
+            ChainIkJointConfig {
+                bone: l_ankle,
+                limit: JointLimit::None,
+                weight: 1.0,
+            },
+        ]),
+        extend_end_bone: None,
+        max_iterations: 4,
+        tolerance: 1e-3,
+        max_angular_delta: None,
+        init_mode: ChainIkInitMode::Deterministic,
+    };
+    let mut sb = SpringRigBuilder::new(&rig);
+    let mut chain = SpringChainConfig::new([SpringNodeConfig::new(hair, None, Vec3::NEG_Y)]);
+    chain.dummy_tip_length = 0.1;
+    sb.add_chain(chain);
+    let spring_cfg = sb.build().expect("spring rig");
+    let inert_cfg = InertializerConfig::default();
+    let ang_cfg = AngularVelocityConfig::default();
+    let hit_cfg = HitReactionConfig::default();
+
+    for op in 0..9u8 {
+        let mut pose = Pose::from_rest(&rig);
+        let mut snapshot = RagdollSnapshot::new(&rig);
+        // Reproduce the 75-byte fuzz sequence: extreme ragdoll capture + extreme shift_origin
+        // produces a non-finite FK model (-2.18e38 + -2.18e38 = -inf) while root & locals stay finite.
+        let extreme = Vec3::new(-2.1818104e38, 3.5778668e-17, -6.4417967e25);
+        assert!(capture_ragdoll_world_poses(
+            &rig,
+            &mut pose,
+            &[
+                None,
+                Some(Transform::new(extreme, Quat::IDENTITY, Vec3::ONE))
+            ],
+            &mut snapshot,
+        ));
+        pose.reset_to_rest(&rig, Affine3A::IDENTITY).unwrap();
+        assert!(blend_ragdoll_to_pose(
+            &rig,
+            &mut pose,
+            &snapshot,
+            3.5593168e-17
+        ));
+        pose.shift_origin(Vec3::new(-2.1818104e38, 1.1102085e-16, 0.0));
+        pose.refresh_all(&rig);
+        assert!(!pose.model_if_synced(pelvis).unwrap().is_finite());
+
+        let mut inert = InertializerState::new(&rig, TransitionMode::Spring);
+        let mut foot = FootPlantingState::default();
+        let mut look = LookAtState::default();
+        let mut spring = SpringRigState::new(&spring_cfg);
+        let mut ang = AngularVelocityState::new(&rig);
+        let mut hit_state = HitReactionState::new(&rig);
+        let mut scratch = SolverScratch::with_capacity(8);
+        let dt = DT;
+        let v0 = vec3(1.0, 2.0, 3.0);
+        let v1 = vec3(0.0, 1.0, 0.0);
+        match op {
+            0 => {
+                let _ = solve_orientation_warp(
+                    &rig,
+                    &mut pose,
+                    &OrientationWarpConfig {
+                        pelvis,
+                        spine: &[spine],
+                        max_yaw: Radians::from_degrees(60.0),
+                    },
+                    &OrientationWarpInput {
+                        forward_ws: v0,
+                        velocity_ws: v1,
+                        alpha: 0.5,
+                    },
+                );
+                let _ = solve_stride_warp(
+                    CoordSystem::RH_Y_UP,
+                    &StrideWarpConfig::default(),
+                    &StrideWarpInput {
+                        pivot_ws: v0,
+                        ankle_targets_ws: [v0, v1],
+                        velocity_ws: v1,
+                        authored_speed: 1.0,
+                        alpha: 0.5,
+                    },
+                );
+                let _ = warp_root_transform(
+                    CoordSystem::RH_Y_UP,
+                    &MotionWarpConfig {
+                        window: MotionWarpWindow::default(),
+                        authored_end: Transform::from_translation(v0),
+                        target: MotionWarpTarget {
+                            position_ws: v1,
+                            yaw: Radians::from_radians(dt),
+                        },
+                    },
+                    dt,
+                    Transform::IDENTITY,
+                );
+            }
+            1 => {
+                let _ = apply_two_bone_ik(
+                    &rig,
+                    &mut pose,
+                    &TwoBoneIkParams {
+                        start: l_hip,
+                        mid: l_knee,
+                        end: l_ankle,
+                        target: v0,
+                        pole_vector: v1,
+                        mid_axis: Vec3::X,
+                        weight: 1.0,
+                        soften: 0.96,
+                        soften_curve: SoftenCurve::default(),
+                        twist_angle: Radians::ZERO,
+                    },
+                );
+            }
+            2 => {
+                apply_fabrik(&rig, &mut pose, &chain_cfg, v0, &mut scratch);
+                apply_ccd(&rig, &mut pose, &chain_cfg, v1, &mut scratch);
+            }
+            3 => {
+                let floor = RaycastFn(|origin: Vec3, dir: Vec3, max_d: f32| {
+                    if dir.y.abs() < 1e-6 {
+                        return None;
+                    }
+                    let t = -origin.y / dir.y;
+                    (t >= 0.0 && t <= max_d).then_some(RaycastHit {
+                        distance: t,
+                        point: origin + dir * t,
+                        normal: Vec3::Y,
+                        carrier_id: None,
+                    })
+                });
+                let plan = probe_foot_planting(
+                    &rig,
+                    &mut pose,
+                    &foot_cfg,
+                    &mut foot,
+                    &floor,
+                    [Some(true), Some(false)],
+                    dt,
+                    &mut NoopDebugSink,
+                );
+                apply_foot_planting_pelvis(&rig, &mut pose, &foot_cfg, &plan);
+                solve_foot_planting_legs(&rig, &mut pose, &foot_cfg, &plan, &mut NoopDebugSink);
+            }
+            4 => {
+                apply_look_at(&rig, &mut pose, &look_cfg, &mut look, v0, dt);
+                step_angular_velocity_limit(&rig, &mut pose, &ang_cfg, &mut ang, dt);
+            }
+            5 => {
+                let _ = apply_hit_impulse(
+                    &rig,
+                    &mut pose,
+                    &hit_cfg,
+                    &mut hit_state,
+                    HitImpulse {
+                        bone: head,
+                        angular_velocity_ws: v0,
+                    },
+                );
+                let _ = step_hit_reaction(&rig, &mut pose, &hit_cfg, &mut hit_state, dt);
+            }
+            6 => {
+                let bodies = [None, Some(Transform::new(v0, Quat::IDENTITY, Vec3::ONE))];
+                let _ = capture_ragdoll_world_poses(&rig, &mut pose, &bodies, &mut snapshot);
+                let _ = blend_ragdoll_to_pose(&rig, &mut pose, &snapshot, 0.5);
+            }
+            7 => {
+                pose.shift_origin(v0);
+                foot.shift_origin(v0);
+                spring.shift_origin(&spring_cfg, v0);
+                inert.trigger_transition(&inert_cfg, rig.rest_locals(), None, None);
+                inert.update(&inert_cfg, &mut pose, None, dt);
+            }
+            _ => {
+                step_spring_bones(
+                    &rig,
+                    &mut pose,
+                    &spring_cfg,
+                    &mut spring,
+                    &ExternalForceInput {
+                        constant_wind: v0,
+                        ..Default::default()
+                    },
+                    dt,
+                    &mut NoopDebugSink,
+                );
+            }
+        }
+        assert!(pose.root().is_finite(), "op {op} corrupted root");
+        for (i, local) in pose.locals().iter().enumerate() {
+            assert!(local.is_finite(), "op {op} corrupted bone {i}: {local:?}");
+            assert!(
+                (quat_length_sq(local.rotation) - 1.0).abs() < 1e-2,
+                "op {op} produced non-unit rotation on bone {i}: {:?}",
+                local.rotation
+            );
+        }
+    }
+}

@@ -2,30 +2,30 @@
 #![forbid(unsafe_code)]
 
 use afterpose::angular_limit::{
-    step_angular_velocity_limit, AngularVelocityConfig, AngularVelocityState,
+    AngularVelocityConfig, AngularVelocityState, step_angular_velocity_limit,
 };
 use afterpose::foot_ik::{
-    apply_foot_planting_pelvis, probe_foot_planting, solve_foot_planting_legs, FootPlantingConfig,
-    FootPlantingState, LegConfig,
+    FootPlantingConfig, FootPlantingState, LegConfig, apply_foot_planting_pelvis,
+    probe_foot_planting, solve_foot_planting_legs,
 };
 use afterpose::hit_reaction::{
-    apply_hit_impulse, blend_ragdoll_to_pose, capture_ragdoll_world_poses, step_hit_reaction,
-    HitImpulse, HitReactionConfig, HitReactionState, RagdollSnapshot,
+    HitImpulse, HitReactionConfig, HitReactionState, RagdollSnapshot, apply_hit_impulse,
+    blend_ragdoll_to_pose, capture_ragdoll_world_poses, step_hit_reaction,
 };
 use afterpose::ik::{
-    apply_ccd, apply_fabrik, apply_look_at, apply_two_bone_ik, ChainIkConfig, ChainIkInitMode,
-    ChainIkJointConfig, LookAtConfig, LookAtState, SoftenCurve, TwoBoneIkParams,
+    ChainIkConfig, ChainIkInitMode, ChainIkJointConfig, LookAtConfig, LookAtState, SoftenCurve,
+    TwoBoneIkParams, apply_ccd, apply_fabrik, apply_look_at, apply_two_bone_ik,
 };
 use afterpose::inertialize::{InertializerConfig, InertializerState, TransitionMode};
 use afterpose::math::quat_length_sq;
 use afterpose::spring_bone::{
-    step_spring_bones, ExternalForceInput, SpringChainConfig, SpringNodeConfig, SpringRigBuilder,
-    SpringRigState,
+    ExternalForceInput, SpringChainConfig, SpringNodeConfig, SpringRigBuilder, SpringRigState,
+    step_spring_bones,
 };
 use afterpose::warping::{
-    solve_orientation_warp, solve_stride_warp, warp_root_transform, MotionWarpConfig,
-    MotionWarpTarget, MotionWarpWindow, OrientationWarpConfig, OrientationWarpInput,
-    StrideWarpConfig, StrideWarpInput,
+    MotionWarpConfig, MotionWarpTarget, MotionWarpWindow, OrientationWarpConfig,
+    OrientationWarpInput, StrideWarpConfig, StrideWarpInput, solve_orientation_warp,
+    solve_stride_warp, warp_root_transform,
 };
 use afterpose::{
     BoneAxis, BoneId, CoordSystem, JointLimit, NoopDebugSink, Pose, Radians, RaycastFn, RaycastHit,
@@ -361,6 +361,10 @@ fuzz_target!(|data: &[u8]| {
         }
 
         // Check raw solver output locals BEFORE finalize_rotations masks defects.
+        assert!(
+            pose.root().is_finite(),
+            "non-finite pose root after fuzz op {op}"
+        );
         for local in pose.locals() {
             assert!(
                 local.is_finite(),
@@ -375,12 +379,23 @@ fuzz_target!(|data: &[u8]| {
         pose.refresh_all(&rig);
         pose.write_skin_matrices(&rig, &inv_bind, &mut skin)
             .expect("skin write");
-        for m in &skin {
-            for f in m.to_cols_array() {
-                assert!(
-                    f.is_finite(),
-                    "non-finite skinning matrix after fuzz op {op}"
-                );
+        // Individual finite root/local translations near f32::MAX (e.g. ragdoll at -2.2e38
+        // followed by shift_origin(-2.2e38)) legitimately sum past f32::MAX in FK. When all
+        // inputs stay well inside f32 FK headroom, every skinning matrix must remain finite;
+        // when they exceed it, continue fuzzing subsequent solvers against the overflowed model.
+        let fk_translation_budget_fits_f32 = pose.root().translation.abs().max_element() < 1e36
+            && pose
+                .locals()
+                .iter()
+                .all(|l| l.translation.abs().max_element() < 1e36);
+        if fk_translation_budget_fits_f32 {
+            for m in &skin {
+                for f in m.to_cols_array() {
+                    assert!(
+                        f.is_finite(),
+                        "non-finite skinning matrix after fuzz op {op}"
+                    );
+                }
             }
         }
     }
