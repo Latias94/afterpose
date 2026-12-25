@@ -534,7 +534,11 @@ fn overflowed_fk_model_keeps_all_solvers_finite_and_unit() {
         let mut snapshot = RagdollSnapshot::new(&rig);
         // Reproduce the 75-byte fuzz sequence: extreme ragdoll capture + extreme shift_origin
         // produces a non-finite FK model (-2.18e38 + -2.18e38 = -inf) while root & locals stay finite.
-        let extreme = Vec3::new(-2.1818104e38, 3.5778668e-17, -6.4417967e25);
+        let extreme = Vec3::new(
+            f32::from_le_bytes([36, 36, 36, 255]),
+            f32::from_le_bytes([36, 36, 36, 36]),
+            f32::from_le_bytes([255, 255, 36, 234]),
+        );
         assert!(capture_ragdoll_world_poses(
             &rig,
             &mut pose,
@@ -549,9 +553,13 @@ fn overflowed_fk_model_keeps_all_solvers_finite_and_unit() {
             &rig,
             &mut pose,
             &snapshot,
-            3.5593168e-17
+            f32::from_le_bytes([255, 36, 36, 36]),
         ));
-        pose.shift_origin(Vec3::new(-2.1818104e38, 1.1102085e-16, 0.0));
+        pose.shift_origin(Vec3::new(
+            f32::from_le_bytes([36, 36, 36, 255]),
+            f32::from_le_bytes([36, 255, 255, 36]),
+            0.0,
+        ));
         pose.refresh_all(&rig);
         assert!(!pose.model_if_synced(pelvis).unwrap().is_finite());
 
