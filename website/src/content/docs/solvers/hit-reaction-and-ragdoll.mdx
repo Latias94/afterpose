@@ -1,0 +1,42 @@
+---
+title: Hit reaction and ragdoll
+description: Layer local recoil onto animation and recover from an external ragdoll with a blend or an inertialized get-up.
+---
+
+Use `afterpose::hit_reaction` for a shoulder hit that should leave the character walking. For a fall, an external physics engine such as `baryx-ragdoll` simulates rigid bodies, motors and contacts. `afterpose` takes the resulting bone transforms back into animation.
+
+## Apply local recoil
+
+Allocate `HitReactionState::new(&skeleton)` once per character. Each tick, sample fresh animation locals, queue each `HitImpulse` with `apply_hit_impulse`, then call `step_hit_reaction` once, even on ticks without a new hit.
+
+```rust
+use afterpose::hit_reaction::*;
+
+for impulse in hits {
+    assert!(apply_hit_impulse(&skeleton, &mut pose, &recoil, &mut state, impulse));
+}
+assert!(step_hit_reaction(&skeleton, &mut pose, &recoil, &mut state, dt));
+```
+
+`HitImpulse::angular_velocity_ws` is a world-space angular kick in radians per second, already scaled by inverse inertia. The struck joint gets the full kick. `HitReactionConfig` weights ancestors and descendants by depth. With the defaults, a shoulder hit gives its parent half the kick and each child a quarter. `max_angle` caps each joint's offset and `halflife` controls how quickly it settles.
+
+For rollback, save `HitReactionState` with the tick and restore it with `copy_from` on an equal-sized state. A zero `dt` displays the offsets without advancing history. With `serde`, decoding rejects non-finite recoil offsets or rates, oversized histories and ragdoll snapshots with mismatched buffers, non-finite transforms or non-unit rotations.
+
+## Capture the fall
+
+Reserve a `RagdollSnapshot` with `RagdollSnapshot::new(&skeleton)`. Keep `Pose::root` fixed through capture and recovery so the pelvis can carry the fall's displacement relative to that frame.
+
+- **World frames.** Remove body-to-bone offsets and pass `capture_ragdoll_world_poses` a fresh animation pose and DFS-ordered bone frames. Use `None` for missing bodies. The function updates the pose and snapshot. Only mapped bones without a mapped ancestor take translation, preserving child lengths.
+- **Parent-relative locals.** Use `capture_ragdoll_local_poses` if the host already converted the pose. Pass a bone subset for a partial blend or `None` for all bones.
+
+## Return to animation
+
+For a timed recovery, call `blend_ragdoll_to_pose` on each fresh get-up sample. At `alpha = 0` the mapped bones match the snapshot. At `1` the clip has full control.
+
+For a moving handoff, call `handoff_ragdoll_to_inertializer` once to seed the [inertializer](../inertialization/) with the **complete** outgoing pose, including animation on unmapped bones. Supply parent-frame `JointVelocity` values in DFS order for every joint, or `None` for rest. Trigger the transition on the first get-up sample.
+
+```rust
+handoff_ragdoll_to_inertializer(&snapshot, outgoing_velocities, &mut history)?;
+history.trigger_transition(&spring, &get_up, incoming_velocities, None);
+history.update_locals(&spring, &mut get_up, incoming_velocities, 0.0);
+```

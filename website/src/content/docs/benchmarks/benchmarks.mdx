@@ -1,7 +1,26 @@
 ---
 title: Benchmarks and stress tests
-description: Compare standard and deterministic math on a 64-bone character, a crowd and 27D motion search.
+description: Compare Criterion medians with v0.2 stress results for layered crowds, motion search, cross-ISA replay and a million-frame soak.
 ---
+
+## v0.2 stress tests and cross-repo replay
+
+The combined `prepose` + `afterpose` crowd ran **1,144 characters** across three LOD tiers. The 16 near heroes ran all seven stages, 128 mid-distance NPCs ran IK and inertialization, and 1,000 characters used far LOD.
+
+| Crowd workload | Apple M4 Pro (14 threads) | Intel i9-13900KF (32 threads, AVX2) |
+| --- | ---: | ---: |
+| Single-threaded | 2.36 ms | 5.98 ms |
+| Multi-threaded | 0.47–1.27 ms | 0.63 ms (1,818 chars/ms) |
+
+The [Motion Matching](../../solvers/motion-matching/) database held **100,000 frames** in 27 dimensions (200 clips × 500 frames). Search matched brute force exactly on **25/25** queries. These query times are means from the stress run, separate from the Criterion medians below.
+
+| Operation | Apple M4 Pro | Intel i9-13900KF |
+| --- | ---: | ---: |
+| Database build | 36.0 ms | 46.2 ms |
+| Mean query | 225 µs | 177.5 µs |
+
+- **Cross-ISA replay.** The combined `prepose` + `afterpose` replay showed **0-bit deviation** over 600 ticks across macOS ARM64 (`NEON`), Windows x86_64 (`AVX2`), `wasm32-wasip1` Portable (`Scalar4`) and `wasm32-wasip1` with `+simd128` (`Wasm128`).
+- **Soak.** [`soak_one_million_frames`](https://github.com/Latias94/afterpose/blob/main/crates/afterpose-tests/tests/stateful_soak.rs) ran 1,000,000 frames in **40.1 s** with 0 allocations, 0 bytes allocated and zero quaternion drift.
 
 ## Criterion medians
 

@@ -2,7 +2,7 @@
 
 **Engine-agnostic, asset-format-agnostic, `#![no_std]` + `alloc` character skeletal pose post-processing pipeline in pure Rust.**
 
-`afterpose` processes sampled animation before skinning. It provides rollback state, reusable solver buffers and a physics query interface so the host controls animation sampling, collision detection and rendering.
+`afterpose` processes sampled animation before skinning. Retarget clips across rigs, warp steps to match travel, plant feet with IK and recover from hits or falls. The host controls animation sampling, rigid-body simulation, collision queries and rendering.
 
 [![CI](https://github.com/Latias94/afterpose/actions/workflows/ci.yml/badge.svg)](https://github.com/Latias94/afterpose/actions/workflows/ci.yml)
 [![Crates.io](https://img.shields.io/crates/v/afterpose.svg)](https://crates.io/crates/afterpose)
@@ -30,13 +30,19 @@ The minimum supported Rust version (MSRV) is **1.85** for `afterpose` and `after
 
 | Crate | Description | `no_std` | `forbid(unsafe)` |
 |---|---|:---:|:---:|
-| [`afterpose`](https://github.com/Latias94/afterpose/tree/main/crates/afterpose) | Core skeletal pose post-processing pipeline: Skeleton/Pose/FK, Spring Damper, Pose Inertialization (`Spring` & `DeadBlend`), Two-Bone/Aim/Look-At/FABRIK/Tree-FABRIK/CCD IK, Full-Body Coupling, Node Constraints (`VRMC_node_constraint`), Unified Spring Bone Physics, Bipedal Foot-Planting IK, Angular Velocity Limiter, and `PosePipeline`. | Yes (`alloc`) | Yes |
+| [`afterpose`](https://github.com/Latias94/afterpose/tree/main/crates/afterpose) | `Skeleton`, `Pose`, incremental FK and `PosePipeline` with retargeting, inertialization (`Spring` and `DeadBlend`), warping, IK (Two-Bone, Aim, Look-At, FABRIK, Tree-FABRIK and CCD), full-body coupling, node constraints, foot planting, hit reaction, ragdoll recovery, angular velocity limits and spring bones. | Yes (`alloc`) | Yes |
 | [`afterpose-motion-matching`](https://github.com/Latias94/afterpose/tree/main/crates/afterpose-motion-matching) | Standalone deterministic Motion Matching: seconds-based `FeatureSchema`, shared multi-DB isotropic `NormalizationSet`, clip-aligned 2-level 64/16 `AabbIndex` with `BlockTransition` and tag bitmasks, exact optimality under negative continuing bias, white-box `CostBreakdown`, spring `TrajectoryPredictor`, and Tier 1 rollback `MatcherState`. | Yes (`alloc`) | Yes |
 | [`afterpose-rapier3d`](https://github.com/Latias94/afterpose/tree/main/crates/afterpose-rapier3d) | [`SpatialQuery`](https://github.com/Latias94/afterpose/blob/main/crates/afterpose/src/spatial_query.rs) bridge for [`rapier3d`](https://crates.io/crates/rapier3d) `0.36` with deterministic equal-distance tie-breaking, surface witnesses, and generation-validated `CarrierId` tracking for moving/tilting platforms. | `std` | Yes |
 | [`afterpose-sandbox`](https://github.com/Latias94/afterpose/tree/main/crates/afterpose-sandbox) | Cross-platform (`Native` + `wasm32-unknown-unknown`) interactive 3D visual debugger built with `wgpu 30`, `winit 0.30`, and `egui 0.38`, featuring 8 interactive scenes, `DebugSink` gizmos, offscreen Retina PNG capture, and `.glb`/`.gltf` skeleton drag-and-drop preview. | `std` | Yes |
-| [`afterpose-tests`](https://github.com/Latias94/afterpose/tree/main/crates/afterpose-tests) | Cross-crate tests for the seven-stage pipeline, rollback on a moving Rapier elevator, allocation counts and stress stability. | `std` | Tests only |
+| [`afterpose-tests`](https://github.com/Latias94/afterpose/tree/main/crates/afterpose-tests) | Cross-crate tests for the seven-stage pipeline, rollback on a moving Rapier elevator, solver invariants, allocation counts and a million-frame soak. | `std` | Tests only |
 
 `afterpose-rapier3d` streams filtered BVH candidates without heap allocation. Ray and sphere casts against `Ball`, `Capsule` and `HalfSpace` use analytic intersections, including initial penetration. `Cuboid` initial contacts are also analytic. Other paths, including separated sphere sweeps against cuboids, can invoke allocating Parry routines. Custom filters and dispatchers have their own allocation costs.
+
+### New solver modules (v0.2.0)
+
+- [`afterpose::retarget`](https://frankorz.com/afterpose/solvers/retargeting/) transfers motion across skeletons with different proportions, rest poses and handedness. Share a `RetargetMap` per rig pair and reuse `RetargetScratch` for allocation-free `retarget_pose` calls with optional limb IK.
+- [`afterpose::warping`](https://frankorz.com/afterpose/solvers/warping/) adjusts the root to land at a world target, turns the pelvis toward travel and scales stride to match speed. Apply foot locks last.
+- [`afterpose::hit_reaction`](https://frankorz.com/afterpose/solvers/hit-reaction-and-ragdoll/) adds localized recoil with rollback history. Capture bone frames from an external ragdoll and blend or inertialize into a get-up clip.
 
 ---
 
@@ -177,7 +183,7 @@ cargo check -p afterpose-sandbox --target wasm32-unknown-unknown
 
 ## Benchmarks & Stress Testing
 
-Criterion microbenchmarks and a 10,000-frame adversarial stability stress test live in [`crates/afterpose-tests`](https://github.com/Latias94/afterpose/tree/main/crates/afterpose-tests):
+Criterion microbenchmarks and the 10,000-frame adversarial stability test live in [`crates/afterpose-tests`](https://github.com/Latias94/afterpose/tree/main/crates/afterpose-tests). The [v0.2 stress results](https://frankorz.com/afterpose/benchmarks/benchmarks/) cover the layered crowd, Motion Matching, cross-ISA replay and the million-frame soak.
 
 ```bash
 # Run 64-bone solver & 100-character crowd benchmarks (deterministic / libm backend)
@@ -222,6 +228,15 @@ Reference single-threaded medians measured on Apple Silicon (`arm64`, `--release
 
 ## Verification & Quality Gates
 
+The [solver invariant tests](https://github.com/Latias94/afterpose/blob/main/crates/afterpose-tests/tests/solver_invariants.rs) check reach, joint limits, contact anchors, retargeting and search against independent references. The [stateful soak suite](https://github.com/Latias94/afterpose/blob/main/crates/afterpose-tests/tests/stateful_soak.rs) exercises rollback and variable frame timing. Its opt-in `soak_one_million_frames` checks bounded energy and zero allocations during playback. The standalone [`fuzz/` harness](https://github.com/Latias94/afterpose/tree/main/fuzz) drives the stateful pipeline with generated inputs.
+
+```bash
+cargo nextest run --locked -p afterpose-tests --test solver_invariants --test stateful_soak
+cargo nextest run --locked -p afterpose-tests --release --test stateful_soak --run-ignored only soak_one_million_frames
+```
+
+Run the workspace checks before submitting changes.
+
 ```bash
 # 1. Mechanical determinism & hygiene gate (core crates)
 python3 scripts/check_determinism_hygiene.py
@@ -260,7 +275,7 @@ RUSTFLAGS="-C target-feature=+simd128" cargo check -p afterpose-motion-matching 
 
 Dual-licensed under either of:
 
-- Apache License, Version 2.0 ([LICENSE-APACHE](https://github.com/Latias94/afterpose/blob/main/LICENSE-APACHE) or <https://www.apache.org/licenses/LICENSE-2.0>)
-- MIT license ([LICENSE-MIT](https://github.com/Latias94/afterpose/blob/main/LICENSE-MIT) or <https://opensource.org/licenses/MIT>)
+- [Apache License, Version 2.0](https://github.com/Latias94/afterpose/blob/main/LICENSE-APACHE)
+- [MIT license](https://github.com/Latias94/afterpose/blob/main/LICENSE-MIT)
 
 at your option.

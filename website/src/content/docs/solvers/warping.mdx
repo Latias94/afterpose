@@ -1,0 +1,37 @@
+---
+title: Warping
+description: Land a traversal at a world target, turn the pelvis toward travel and adjust stride before foot planting.
+---
+
+Start from a fresh clip sample each tick. Run **root motion warping → orientation warping → stride warping → [foot planting](../foot-planting/)**. Turning the pelvis moves both ankles, so read their positions after the turn. Apply locks last to keep a planted foot at its world anchor.
+
+Keep positions and velocities in the same world frame as FK. Pass the matching [`CoordSystem`](../../concepts/coordinates-and-limits/) to the root and stride functions. Orientation warping derives the character's up axis from the skeleton and pose root.
+
+## Root motion warping
+
+For a climb, cache the original world root at the instant the character lands. Set `MotionWarpWindow` in clip seconds or normalized phase, with `end` at that instant. Keep `MotionWarpConfig` fixed throughout the traversal. `MotionWarpTarget::yaw` is an absolute heading from `coord.forward` about `coord.up`.
+
+```rust
+use afterpose::{Radians, warping::*};
+
+let config = MotionWarpConfig {
+    window: MotionWarpWindow { start: 0.2, end: 0.8 },
+    authored_end,
+    target: MotionWarpTarget { position_ws: ledge, yaw: Radians::ZERO },
+};
+let root = warp_root_transform(coord, &config, time, authored_root)?;
+```
+
+`warp_root_transform` eases the landing correction into each original sample, preserving the climb's arc, tilt and scale. It holds the correction after the window. If the controller consumes world deltas, use `warp_root_motion_delta` instead. Add its translation and **left-multiply** its rotation onto the previous warped root (`delta.rotation * previous.rotation`).
+
+## Orientation warping
+
+Set `OrientationWarpConfig::pelvis` and list `spine` joints from pelvis toward head, excluding the pelvis. In `OrientationWarpInput`, supply the clip's world travel direction as `forward_ws` and desired velocity as `velocity_ws`.
+
+`solve_orientation_warp` clamps the horizontal turn to `max_yaw`, eases it by `alpha` and returns the signed yaw applied. The spine shares the counter-turn equally so its last joint keeps its world orientation. Leave `spine` empty to turn the whole subtree.
+
+## Stride warping
+
+Fill `StrideWarpInput` with the updated pelvis pivot, both ankle positions, desired velocity and `authored_speed` at the current playback rate. `solve_stride_warp` clamps the horizontal speed ratio to `StrideWarpConfig` limits. At full weight, a scale of `1.5` extends the stride by half while preserving ankle heights and lateral spacing.
+
+Use `StrideWarpOutput::ankle_targets_ws` for unlocked legs. To help a longer step stay within reach, set `max_pelvis_drop` above zero and add the returned `pelvis_world_shift` to `FootPlantingPlan::pelvis_world_shift` before leg IK. A missing heading or near-zero clip speed leaves the targets unchanged.

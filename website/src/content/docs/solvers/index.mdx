@@ -4,16 +4,19 @@ description: Choose a pose modifier by the problem you need to solve.
 ---
 import SandboxLink from '../../../components/SandboxLink.astro';
 
-First decide whether the input is a target point, a desired orientation, a contact or an animation discontinuity. Then choose the smallest pass that owns that change.
+Find the first point where the pose goes wrong. If the feet slide, check the stride during swing and the foot lock during stance.
 
 | Symptom | Start here | First control to inspect |
 | --- | --- | --- |
+| Wrists miss after changing rigs | [Retargeting](./retargeting/) | Bone slots and reference poses |
 | A cut pops | [Inertialization](./inertialization/) | Half-life and destination velocity |
 | Elbow snaps near extension | [Two-Bone and Aim IK](./two-bone-and-aim-ik/) | Pole and soften fraction |
 | Both hands must reach | [FABRIK, CCD and coupling](./fabrik-ccd-and-coupling/) | Shared base and limb limits |
 | Gaze flips behind the head | [Look-at and constraints](./look-at-and-constraints/) | Rear transition duration |
 | Hair stretches on turns | [Spring Bone and XPBD](./spring-bone-and-xpbd/) | Simulation space and fixed step |
+| Steps fall short or angle sideways | [Warping](./warping/) | Clip heading and authored speed |
 | Feet slide during stance | [Foot planting](./foot-planting/) | Contact flags and anchor frame |
+| A hit spreads too far or a get-up pops | [Hit reaction and ragdoll](./hit-reaction-and-ragdoll/) | Recoil weights and captured bone frames |
 | Clips switch too often | [Motion Matching](./motion-matching/) | Continuing bias and cooldown |
 | Ground hits disagree on replay | [Rapier and custom physics](./rapier3d-and-custom-physics/) | Query tick and tie-breaking |
 

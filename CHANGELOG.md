@@ -7,7 +7,12 @@ and [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- `afterpose::retarget`: Added cross-skeleton humanoid and extra-chain motion retargeting (`HumanoidBone`, `HumanoidProfile` with Mixamo/VRM/UE5/Blender auto-mapping, `RetargetRig`, `RetargetConfig`, `RetargetRuntime`, T/A-Pose reference alignment, arbitrary local bone axes, cross-handedness conversion, proportional hip-height translation modes, and optional Two-Bone IK limb goal transfer with zero hot-path heap allocations and cross-ISA bit-exact parity).
+- `afterpose::retarget` transfers motion across rigs with different reference poses, bone axes and handedness. Reuse `RetargetMap` and `RetargetScratch` for allocation-free pose transfer with hip-height scaling and optional limb IK.
+- `afterpose::warping` adjusts root motion to a landing target, turns the pelvis toward travel and scales stride before foot planting.
+- `afterpose::hit_reaction` adds localized recoil with rollback support and blends or inertializes external ragdoll poses into animation.
+- Sandbox Scene 8 lets you toggle limb IK and compare wrist and ankle reach across two rigs.
+- The `fuzz/` harness, solver invariant tests and a 1,000,000-frame soak cover stateful playback, solver accuracy and allocation stability.
+- The [documentation site](https://frankorz.com/afterpose/) includes solver guides, an eight-scene live sandbox and cross-platform stress results.
 
 ## [0.1.0]
 

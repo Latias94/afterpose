@@ -1,0 +1,48 @@
+---
+title: Retargeting
+description: Transfer a clip between humanoid rigs, align T-pose and A-pose references and correct hand and foot reach.
+---
+import SandboxLink from '../../../components/SandboxLink.astro';
+
+In Scene 8, turn off **Limb IK correction** and increase **Reach**. The taller rig can match the source's arm rotations while its wrists miss their goals. Turn correction back on and watch the amber gaps.
+
+<SandboxLink scene="retarget" />
+
+## Pair the rigs once
+
+Each `HumanoidProfile` maps `HumanoidBone` slots to one skeleton's DFS handles. Pass names in **DFS order** to `auto_map_humanoid_by_names`. Its naming presets recognize Mixamo, VRM, UE5 mannequin and Blender conventions. The first match wins. Check `HumanoidBone::Hips` and fix ambiguous slots with `set` before building the map.
+
+For a T-pose source and an A-pose target, give the target a T-pose reference. Map the upper arm, lower arm and hand on each participating side.
+
+```rust
+use afterpose::retarget::*;
+
+let src_profile = auto_map_humanoid_by_names(&src, &src_names);
+let tgt_profile = auto_map_humanoid_by_names(&tgt, &tgt_names);
+let config = RetargetConfig {
+    src_profile,
+    tgt_profile,
+    tgt_reference_pose: Some(align_arm_rest_pose_to_tpose(&tgt, &tgt_profile)?),
+    ..Default::default()
+};
+let map = RetargetMap::build(&src, &tgt, &config)?;
+let mut scratch = RetargetScratch::new(&map);
+```
+
+If the source needs alignment, set `src_reference_pose` the same way. Both references default to rest. Only shared slots participate. Use `extra_pairs` for bones outside the humanoid profile.
+
+## Transfer each sample
+
+Share the immutable map across characters and reserve one scratch buffer per simultaneous solve. `retarget_pose` allocates nothing on the hot path. For independent world placements, use identity pose roots during transfer and place the target afterwards.
+
+```rust
+retarget_pose(&map, &source_pose, &mut target_pose, &mut scratch)?;
+```
+
+Each joint carries its model-space rotation change from the reference, including motion from skipped ancestors. The map converts that change between the rigs' `CoordSystem` bases before applying it to the target reference. This handles arbitrary local bone axes and opposite handedness.
+
+By default, hips displacement scales by target reference hip height divided by source reference hip height. A rig half as tall at the hips travels half as far. Other humanoid joints keep their target rest offsets.
+
+## Correct reach selectively
+
+Add `RetargetLimbIk` entries to `config.ik_limbs` before building the map. `from_humanoid_leg` preserves foot lift relative to the reference while scaling ground travel. `from_humanoid_arm` scales the hips-to-wrist vector by the arm length ratio. Both run [Two-Bone IK](../two-bone-and-aim-ik/) after rotation transfer.
