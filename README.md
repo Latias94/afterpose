@@ -13,6 +13,8 @@
 
 The [Host Engine Integration Guide](https://frankorz.com/afterpose/tutorials/host-engine-integration/) shows how to gather ECS transforms directly, write skinning palettes in each mesh's glTF joint order, rebase a floating origin and feed nearby scene colliders to Spring Bone.
 
+Pairs cleanly with upstream companion [`prepose`](https://github.com/Latias94/prepose) ([crates.io](https://crates.io/crates/prepose) · [docs](https://frankorz.com/prepose/)) for compressed `pclip` sampling, wide-SIMD `AoSoA<8>` blending, and tiered streaming — sharing an ABI-identical 48-byte `Transform` and 0-bit cross-ISA replay parity.
+
 ---
 
 ## Core Design Pillars
@@ -79,7 +81,7 @@ The [steady-stance test](https://github.com/Latias94/afterpose/blob/main/crates/
 `afterpose` models a clean 2-tier deterministic pipeline separating gameplay-authoritative Tier 1 state (snapshotted on rollback) from visual-only Tier 2 secondary physics (compensated via `SpringRigState::compensate_rollback_shift`):
 
 ```text
-Upstream Animation / Motion Matching
+Upstream Animation (e.g. prepose) / Motion Matching
   │
   ▼  Stage 0  Gather local TRS + Pose root
   ▼  Stage 1  Pose Inertialization (Spring C¹ / DeadBlend) → single FK pass
@@ -264,10 +266,11 @@ RUSTFLAGS="-C target-feature=+simd128" cargo check -p afterpose-motion-matching 
 ## Architecture & Acknowledgments
 
 `afterpose` is a clean-room pure Rust design inspired by mathematical formulations and public specifications from the open-source animation community, including:
-- **ozz-animation** (MIT) — analytical two-bone softening & aim IK math
-- **Daniel Holden's Motion Matching / Inertialization** (MIT) — exact critically damped springs, inertialization, and AABB pose search
-- **VRM 1.0 Specifications** (`VRMC_springBone-1.0`, `VRMC_node_constraint-1.0`, MIT) and **KawaiiPhysics** (MIT) — center-space inertia, analytical colliders, and bone-length constraints
-- **Godot 4 Skeleton Modifiers** (MIT) — modifier stack ergonomics, multi-axis DCC bone conventions, and constrained chain IK
+- [**ozz-animation**](https://github.com/guillaumeblanc/ozz-animation) (MIT) — analytical two-bone softening & aim IK math
+- [**Daniel Holden's Motion Matching & Inertialization**](https://github.com/orangeduck/Motion-Matching) (MIT) and [**Dead Blending**](https://theorangeduck.com/page/dead-blending) — exact critically damped springs, inertialization, dead blending, and AABB pose search
+- [**VRM 1.0 Specifications**](https://github.com/vrm-c/vrm-specification) (`VRMC_springBone-1.0`, `VRMC_node_constraint-1.0`, MIT) and [**KawaiiPhysics**](https://github.com/pafuhana1213/KawaiiPhysics) (MIT) — center-space inertia, analytical colliders, and bone-length constraints
+- [**Godot 4 Skeleton Modifiers**](https://github.com/godotengine/godot) (MIT) — modifier stack ergonomics, multi-axis DCC bone conventions, and constrained chain IK
+- [**XPBD**](https://matthias-research.github.io/pages/publications/XPBD.pdf) (Macklin, Müller & Chentanez, 2016) — compliance-based lateral cloth/cape distance constraints in Spring Bone
 
 ---
 
