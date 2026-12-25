@@ -552,15 +552,7 @@ impl SandboxRenderer {
         let mut data = [0f32; 24];
         data[..16].copy_from_slice(&vp.to_cols_array());
         data[16..20].copy_from_slice(&eye.extend((!self.format.is_srgb()) as u8 as f32).to_array());
-        data[20..].copy_from_slice(
-            &focus
-                .extend(if studio.scene.kind == crate::scenes::Kind::Cut {
-                    crate::scenes::Cut::OFFSET
-                } else {
-                    0.
-                })
-                .to_array(),
-        );
+        data[20..].copy_from_slice(&studio.scene.ground_shadows().to_array());
         q.write_buffer(&self.camera, 0, bytemuck::cast_slice(&data));
         self.scene.clear();
         let p = vec3(focus.x, 0., focus.z);

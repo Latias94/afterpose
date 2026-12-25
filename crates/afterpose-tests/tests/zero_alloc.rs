@@ -1,9 +1,10 @@
 //! Strict zero-heap-allocation verification on every hot-path solver in `afterpose`,
 //! `afterpose-motion-matching`, and `afterpose-rapier3d` using a thread-local counting allocator.
 
-use core::alloc::{GlobalAlloc, Layout};
-use core::cell::Cell;
-use std::alloc::System;
+#![forbid(unsafe_code)]
+
+#[path = "support/retarget.rs"]
+mod retarget;
 
 use afterpose::angular_limit::{
     AngularVelocityConfig, AngularVelocityState, step_angular_velocity_limit,
@@ -41,52 +42,15 @@ use glam::{Affine3A, Mat4, Quat, Vec3};
 use rapier3d::math::Vector as RapierVector;
 use rapier3d::prelude::{ColliderBuilder, PhysicsWorld, RigidBodyBuilder, SharedShape};
 
-struct CountingAlloc;
-
-thread_local! {
-    static COUNTING: Cell<bool> = const { Cell::new(false) };
-    static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
-}
-
-#[allow(unsafe_code)]
-unsafe impl GlobalAlloc for CountingAlloc {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        COUNTING.with(|active| {
-            if active.get() {
-                ALLOC_COUNT.with(|c| c.set(c.get() + 1));
-            }
-        });
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        COUNTING.with(|active| {
-            if active.get() {
-                ALLOC_COUNT.with(|c| c.set(c.get() + 1));
-            }
-        });
-        unsafe { System.realloc(ptr, layout, new_size) }
-    }
-}
-
-#[global_allocator]
-static ALLOC: CountingAlloc = CountingAlloc;
-
 fn assert_zero_allocs<R>(label: &str, f: impl FnOnce() -> R) -> R {
-    ALLOC_COUNT.with(|c| c.set(0));
-    COUNTING.with(|active| active.set(true));
-    let result = f();
-    COUNTING.with(|active| active.set(false));
-    let count = ALLOC_COUNT.with(Cell::get);
+    let mut result = None;
+    let info = allocation_counter::measure(|| result = Some(f()));
     assert_eq!(
-        count, 0,
-        "{label} performed {count} heap allocations on hot path"
+        (info.count_total, info.bytes_total),
+        (0, 0),
+        "{label}: {info:?}"
     );
-    result
+    result.unwrap()
 }
 
 #[test]
@@ -875,4 +839,36 @@ fn retarget_dirty_and_clean_64_bone_frames_with_and_without_limb_ik() {
         });
         assert!(tgt.models_if_synced().is_some());
     }
+}
+
+#[test]
+fn retarget_four_limbs_across_proportions_allocates_nothing_from_first_frame() {
+    use afterpose::retarget::{RetargetMap, RetargetScratch, retarget_pose};
+    let src = retarget::humanoid(1., 1.);
+    let tgt = retarget::humanoid(1.4, 1.6);
+    let cfg = retarget::four_limbs();
+    let map = RetargetMap::build(&src, &tgt, &cfg).unwrap();
+    let mut scratch = RetargetScratch::new(&map);
+    let mut input = Pose::from_rest(&src);
+    let mut output = Pose::from_rest(&tgt);
+    let wrist = cfg.ik_limbs[1].tgt_tip;
+    let before = output.model_lazy(&tgt, wrist);
+    assert_zero_allocs("four-limb retarget", || {
+        for frame in 1..=60 {
+            input.set_local_rotation(
+                &src,
+                cfg.ik_limbs[1].src_mid,
+                quat_from_axis_angle(Vec3::X, frame as f32 * 0.01),
+            );
+            if frame % 2 == 0 {
+                input.refresh_all(&src);
+            }
+            retarget_pose(&map, &input, &mut output, &mut scratch).unwrap();
+            assert!(output.model_if_synced(wrist).unwrap().is_finite());
+        }
+    });
+    assert_ne!(
+        output.model_if_synced(wrist).unwrap().translation,
+        before.translation
+    );
 }
