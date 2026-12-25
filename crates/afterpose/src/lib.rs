@@ -1,8 +1,8 @@
 //! Skeletal pose processing between animation sampling and skinning, independent of the
 //! host engine, asset format and physics backend.
 //!
-//! [Documentation](https://latias94.github.io/afterpose/) ·
-//! [Live WASM sandbox](https://latias94.github.io/afterpose/sandbox/) ·
+//! [Documentation](https://frankorz.com/afterpose/) ·
+//! [Live WASM sandbox](https://frankorz.com/afterpose/sandbox/) ·
 //! [Complete frame example](pipeline)
 //!
 //! Build a [`Skeleton`] once, share it across instances and give each character a [`Pose`].

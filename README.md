@@ -7,10 +7,11 @@
 [![CI](https://github.com/Latias94/afterpose/actions/workflows/ci.yml/badge.svg)](https://github.com/Latias94/afterpose/actions/workflows/ci.yml)
 [![Crates.io](https://img.shields.io/crates/v/afterpose.svg)](https://crates.io/crates/afterpose)
 [![docs.rs](https://docs.rs/afterpose/badge.svg)](https://docs.rs/afterpose)
-[![Docs & Live Sandbox](https://img.shields.io/badge/docs%20%26%20sandbox-latias94.github.io-0891b2.svg)](https://latias94.github.io/afterpose/)
+[![Docs & Live Sandbox](https://img.shields.io/badge/docs%20%26%20sandbox-frankorz.com-0891b2.svg)](https://frankorz.com/afterpose/)
+[![MSRV: 1.85](https://img.shields.io/badge/MSRV-1.85-orange.svg)](https://frankorz.com/afterpose/reference/crates-and-msrv/)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](https://github.com/Latias94/afterpose/blob/main/README.md#license)
 
-The [Host Engine Integration Guide](https://latias94.github.io/afterpose/tutorials/host-engine-integration/) shows how to gather ECS transforms directly, write skinning palettes in each mesh's glTF joint order, rebase a floating origin and feed nearby scene colliders to Spring Bone.
+The [Host Engine Integration Guide](https://frankorz.com/afterpose/tutorials/host-engine-integration/) shows how to gather ECS transforms directly, write skinning palettes in each mesh's glTF joint order, rebase a floating origin and feed nearby scene colliders to Spring Bone.
 
 ---
 

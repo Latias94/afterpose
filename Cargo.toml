@@ -15,7 +15,7 @@ license = "MIT OR Apache-2.0"
 rust-version = "1.85"
 authors = ["Latias94"]
 repository = "https://github.com/Latias94/afterpose"
-homepage = "https://latias94.github.io/afterpose/"
+homepage = "https://frankorz.com/afterpose/"
 keywords = ["animation", "ik", "skeletal", "spring-bone", "gamedev"]
 categories = ["game-development", "mathematics", "no-std"]
 

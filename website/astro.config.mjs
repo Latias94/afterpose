@@ -2,7 +2,7 @@ import { defineConfig } from 'astro/config';
 import starlight from '@astrojs/starlight';
 
 export default defineConfig({
-  site: 'https://latias94.github.io',
+  site: 'https://frankorz.com',
   base: '/afterpose',
   compressHTML: true,
   integrations: [starlight({
