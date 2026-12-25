@@ -1,0 +1,37 @@
+[package]
+name = "afterpose-baozi"
+version = "0.2.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.97"
+authors = ["Latias94"]
+repository = "https://github.com/Latias94/afterpose"
+homepage = "https://frankorz.com/afterpose/"
+documentation = "https://docs.rs/afterpose-baozi"
+description = "Thin baozi-to-afterpose bridge for conditioning and converting baozi::Scene rigs and VRM 0.x/1.0 avatars into afterpose skeletons, humanoids, spring bones, node constraints, and look-at configs."
+keywords = ["animation", "baozi", "vrm", "spring-bone", "ik"]
+categories = ["game-development", "mathematics"]
+readme = "../../README.md"
+
+[workspace]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[dependencies]
+afterpose = { version = "0.2.0", path = "../afterpose", default-features = false, features = ["std"] }
+glam = { version = "0.34", default-features = false, features = ["std"] }
+baozi = { version = "0.3", default-features = false, features = ["format-gltf", "format-vrm", "postprocess"] }
+
+[dev-dependencies]
+baozi = { version = "0.3", default-features = false, features = ["format-gltf", "format-vrm", "postprocess", "eval"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+missing_docs = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(docsrs)'] }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

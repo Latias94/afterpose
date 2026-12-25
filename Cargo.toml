@@ -8,6 +8,7 @@ members = [
     "crates/afterpose-tests",
 ]
 exclude = [
+    "crates/afterpose-baozi",
     "fuzz",
 ]
 

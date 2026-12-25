@@ -5,6 +5,10 @@ and [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Added standalone `afterpose-baozi` bridge crate (`crates/afterpose-baozi`, excluded from the root workspace to keep core crates `#![no_std]` and MSRV 1.85) targeting `baozi` `0.3`: VRM 0.x/1.0 normalization into `SceneSpace::WGPU` (`CoordSystem::RH_Y_UP`), unified `nodes_preorder()` `Skeleton` extraction with strict/lossy matrix TRS handling, 55-bone `HumanoidProfile` mapping with non-VRM name fallback, `SpringRigBuilder` `N -> N - 1` chains with core and `VRMC_springBone_extended_collider` sphere/capsule/plane colliders, 1:1 `NodeConstraintPlan` (`Roll`/`Aim`/`Rotation`), bone/expression `LookAt` mapping, and `baozi-eval` regression tests.
+
 ## [0.2.0] - 2026-12-25
 
 ### Added

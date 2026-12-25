@@ -64,7 +64,7 @@ jobs:
                   website=true; rust=true; wasm=true ;;
                 scripts/build_wasm_sandbox.py) website=true; wasm=true ;;
                 *.md|docs/*|LICENSE-*|.github/dependabot.yml) ;;
-                crates/afterpose-tests/*|crates/afterpose-rapier3d/*) rust=true ;;
+                crates/afterpose-tests/*|crates/afterpose-rapier3d/*|crates/afterpose-baozi/*) rust=true ;;
                 *) rust=true; wasm=true ;;
               esac
             done < "$RUNNER_TEMP/paths"
@@ -81,7 +81,9 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
-      - run: cargo fmt --all -- --check
+      - run: |
+          cargo fmt --all -- --check
+          cargo fmt --manifest-path crates/afterpose-baozi/Cargo.toml -- --check
       - run: |
           python3 -B scripts/build_wasm_sandbox.py --self-test
           python3 -B scripts/check_determinism_hygiene.py
@@ -91,7 +93,9 @@ jobs:
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-deny
-      - run: cargo deny check
+      - run: |
+          cargo deny check
+          cargo deny --manifest-path crates/afterpose-baozi/Cargo.toml --locked --config deny.toml check
 
   lint-and-docs:
     needs: preflight
@@ -112,6 +116,11 @@ jobs:
       - run: RUSTDOCFLAGS="-D warnings" cargo doc --locked -p afterpose -p afterpose-motion-matching --no-default-features --features deterministic,serde --no-deps
       - run: cargo test --locked --doc --workspace --all-features
       - run: cargo package --locked --registry crates-io -p afterpose -p afterpose-motion-matching -p afterpose-rapier3d
+      - name: Verify afterpose-baozi bridge crate
+        run: |
+          cargo clippy --locked --manifest-path crates/afterpose-baozi/Cargo.toml --all-targets -- -D warnings
+          RUSTDOCFLAGS="-D warnings" cargo doc --locked --manifest-path crates/afterpose-baozi/Cargo.toml --no-deps
+          cargo test --locked --manifest-path crates/afterpose-baozi/Cargo.toml
 
   msrv:
     needs: preflight
@@ -144,6 +153,11 @@ jobs:
           toolchain: '1.95.0'
           cache: 'false'
       - run: cargo check --locked -p afterpose-sandbox --all-targets
+      - uses: ./.github/actions/install-rust
+        with:
+          toolchain: '1.97.0'
+          cache: 'false'
+      - run: cargo check --locked --manifest-path crates/afterpose-baozi/Cargo.toml --all-targets
 
   no-std-and-wasm:
     needs: preflight
