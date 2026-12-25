@@ -59,7 +59,7 @@ The minimum supported Rust version (MSRV) is **1.85** for `afterpose` and `after
 
 > **Note:** Either `std` or `libm` (`deterministic`) must be enabled. For `#![no_std]` or cross-platform rollback netcode:
 > ```toml
-> afterpose = { version = "0.1", default-features = false, features = ["deterministic", "serde"] }
+> afterpose = { version = "0.2", default-features = false, features = ["deterministic", "serde"] }
 > ```
 
 ### Replay and snapshot contracts

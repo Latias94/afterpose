@@ -12,7 +12,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.85"
@@ -23,7 +23,7 @@ keywords = ["animation", "ik", "skeletal", "spring-bone", "gamedev"]
 categories = ["game-development", "mathematics", "no-std"]
 
 [workspace.dependencies]
-afterpose = { version = "0.1.0", path = "crates/afterpose", default-features = false }
+afterpose = { version = "0.2.0", path = "crates/afterpose", default-features = false }
 glam = { version = "0.34", default-features = false }
 libm = { version = "0.2", default-features = false }
 serde = { version = "1", default-features = false, features = ["derive", "alloc"] }

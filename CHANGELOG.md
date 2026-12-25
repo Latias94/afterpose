@@ -5,6 +5,8 @@ and [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-25
+
 ### Added
 
 - `afterpose::retarget` transfers motion across rigs with different reference poses, bone axes and handedness. Reuse `RetargetMap` and `RetargetScratch` for allocation-free pose transfer with hip-height scaling and optional limb IK.
