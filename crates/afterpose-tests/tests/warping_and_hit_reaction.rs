@@ -13,6 +13,7 @@ use afterpose::{
     BoneId, CoordSystem, Handedness, JointVelocity, Pose, Radians, Skeleton, SkeletonBuilder,
     Transform,
 };
+use afterpose_tests::assertions::*;
 use glam::{Affine3A, Quat, Vec3};
 use proptest::prelude::*;
 
@@ -92,7 +93,10 @@ fn traversal(end: Transform, yaw: f32) -> MotionWarpConfig {
 }
 
 fn model_rotation(skeleton: &Skeleton, pose: &mut Pose, index: u16) -> Quat {
-    extract_rotation_or_identity(pose.model_lazy(skeleton, BoneId(index)).matrix3)
+    assert_locals(pose.locals());
+    let model = pose.model_lazy(skeleton, BoneId(index));
+    assert!(model.is_finite());
+    extract_rotation_or_identity(model.matrix3)
 }
 
 proptest! {
@@ -114,8 +118,8 @@ proptest! {
         let input = OrientationWarpInput { forward_ws: forward, velocity_ws: desired + up, alpha: 1.0 };
         solve_orientation_warp(&rig, &mut pose, &orientation(), &input);
         let facing = quat_mul_vec3(model_rotation(&rig, &mut pose, 0), coord.forward);
-        prop_assert!(vec3_length(facing - desired) < 1e-5);
-        prop_assert!(quat_angle_between(model_rotation(&rig, &mut pose, 2), gaze) < 1e-5);
+        prop_assert!(checked_length(facing - desired) < 1e-5);
+        prop_assert!(checked_angle(model_rotation(&rig, &mut pose, 2), gaze) < 1e-5);
     }
 
     #[test]
@@ -132,7 +136,7 @@ proptest! {
         let solve = |i: &StrideWarpInput| solve_stride_warp(coord, &StrideWarpConfig::default(), i).unwrap();
         let out = solve(&input);
         let expected = foot + coord.forward * (x * (speed - 1.0));
-        prop_assert!(vec3_length(out.ankle_targets_ws[0] - expected) < 1e-5);
+        prop_assert!(checked_length(out.ankle_targets_ws[0] - expected) < 1e-5);
         prop_assert_eq!(out.ankle_targets_ws[1], pivot);
         // The body advances at the requested speed while the stance ankle
         // recedes in the clip at the authored speed.
@@ -142,7 +146,7 @@ proptest! {
             ankle_targets_ws: [foot + (input.velocity_ws - coord.forward) * dt, pivot],
             ..input
         };
-        prop_assert!(vec3_length(solve(&next).ankle_targets_ws[0] - out.ankle_targets_ws[0]) < 1e-5);
+        prop_assert!(checked_length(solve(&next).ankle_targets_ws[0] - out.ankle_targets_ws[0]) < 1e-5);
     }
 
     #[test]
@@ -160,10 +164,10 @@ proptest! {
         let step = warp_root_motion_delta(coord, &config, time, 1.0, delta).unwrap();
         let land = warp_root_transform(coord, &config, 1.0, end).unwrap();
         prop_assert_eq!(land.translation, config.target.position_ws);
-        prop_assert!(vec3_length(start.translation + step.translation - land.translation) < 1e-5);
-        prop_assert!(quat_angle_between(quat_mul(step.rotation, start.rotation), land.rotation) < 1e-5);
+        prop_assert!(checked_length(start.translation + step.translation - land.translation) < 1e-5);
+        prop_assert!(checked_angle(quat_mul(step.rotation, start.rotation), land.rotation) < 1e-5);
         let expected = quat_mul(quat_from_axis_angle(coord.up, yaw), quat_from_axis_angle(coord.right(), pitch));
-        prop_assert!(quat_angle_between(land.rotation, expected) < 1e-5);
+        prop_assert!(checked_angle(land.rotation, expected) < 1e-5);
     }
 
     #[test]
@@ -175,11 +179,11 @@ proptest! {
         let mut config = HitReactionConfig { max_angle: Radians::from_radians(cap), ..Default::default() };
         let mut state = HitReactionState::new(&rig);
         let hit = HitImpulse { bone: BoneId(1), angular_velocity_ws: Vec3::ONE * strength };
-        apply_hit_impulse(&rig, &mut pose, &config, &mut state, hit);
+        prop_assert!(apply_hit_impulse(&rig, &mut pose, &config, &mut state, hit));
         let saved = state.clone();
-        step_hit_reaction(&rig, &mut pose, &config, &mut state, dt);
+        prop_assert!(step_hit_reaction(&rig, &mut pose, &config, &mut state, dt));
         for local in pose.locals() {
-            prop_assert!(quat_angle_between(local.rotation, Quat::IDENTITY) <= cap + EPS);
+            prop_assert!(checked_angle(local.rotation, Quat::IDENTITY) <= cap + EPS);
         }
         // Compare subdivision without activating the nonlinear angle limit.
         let mut whole = saved.clone();
@@ -187,13 +191,13 @@ proptest! {
         config.max_angle = Radians::from_radians(PI);
         let mut sample = |state: &mut HitReactionState, step| {
             pose.reset_to_rest(&rig, Affine3A::IDENTITY).unwrap();
-            step_hit_reaction(&rig, &mut pose, &config, state, step);
+            assert!(step_hit_reaction(&rig, &mut pose, &config, state, step));
             pose.local(BoneId(1)).rotation
         };
         let a = sample(&mut whole, dt);
         sample(&mut halves, dt * 0.5);
         let b = sample(&mut halves, dt * 0.5);
-        prop_assert!(quat_angle_between(a, b) < 1e-5);
+        prop_assert!(checked_angle(a, b) < 1e-5);
     }
 }
 
@@ -216,7 +220,7 @@ fn stationary_reverse_and_invalid_samples_are_deterministic() {
         solve_orientation_warp(&rig, &mut pose, &orientation(), &input).get(),
         PI
     );
-    assert!(quat_angle_between(model_rotation(&rig, &mut pose, 2), Quat::IDENTITY) < EPS);
+    assert!(checked_angle(model_rotation(&rig, &mut pose, 2), Quat::IDENTITY) < EPS);
     for distance in [0.0, 1e-12] {
         let end = Transform::from_translation(Vec3::X * distance);
         let config = traversal(end, 0.5);
@@ -237,7 +241,7 @@ fn stationary_reverse_and_invalid_samples_are_deterministic() {
 }
 
 #[test]
-fn clone_and_replay_preserves_every_rotation_bit() {
+fn clone_copy_and_serde_replay_preserve_every_rotation_bit() {
     let rig = chain(CoordSystem::default());
     let config = HitReactionConfig::default();
     let mut state = HitReactionState::new(&rig);
@@ -262,20 +266,22 @@ fn clone_and_replay_preserves_every_rotation_bit() {
     for i in 0..16 {
         tick(&mut state, i);
     }
-    let mut replay = state.clone();
+    let mut copied = HitReactionState::new(&rig);
+    copied.copy_from(&state);
     let encoded = serde_json::to_vec(&state).unwrap();
-    assert_eq!(
-        serde_json::from_slice::<HitReactionState>(&encoded).unwrap(),
-        state
-    );
+    let restored = serde_json::from_slice::<HitReactionState>(&encoded).unwrap();
+    let mut replays = [state.clone(), copied, restored];
     for i in 16..100 {
-        let a = tick(&mut state, i);
-        let b = tick(&mut replay, i);
-        assert_eq!(state, replay);
-        assert_eq!(
-            bytemuck::cast_slice::<_, u32>(a.locals()),
-            bytemuck::cast_slice::<_, u32>(b.locals())
-        );
+        let expected = tick(&mut state, i);
+        assert_locals(expected.locals());
+        for replay in &mut replays {
+            let actual = tick(replay, i);
+            assert_eq!(&state, replay);
+            assert_eq!(
+                bytemuck::cast_slice::<_, u32>(expected.locals()),
+                bytemuck::cast_slice::<_, u32>(actual.locals())
+            );
+        }
     }
 }
 
@@ -307,15 +313,19 @@ fn ragdoll_handoff_preserves_pose_and_spatial_velocity_at_getup() {
         pose.local(BoneId(0))
     };
     let at_cut = sample(0.0);
-    assert!(vec3_length(at_cut.translation - root.translation) < EPS);
-    assert!(quat_angle_between(at_cut.rotation, root.rotation) < EPS);
+    assert!(checked_length(at_cut.translation - root.translation) < EPS);
+    assert!(checked_angle(at_cut.rotation, root.rotation) < EPS);
     let dt = 0.0001;
     let next = sample(dt);
     let linear = (next.translation - at_cut.translation) / dt;
+    assert_unit(next.rotation);
     let angular = quat_differentiate_angular_velocity(next.rotation, at_cut.rotation, dt);
-    assert!(vec3_length(linear - rates[0].linear) < 0.005, "{linear:?}");
     assert!(
-        vec3_length(angular - rates[0].angular) < 0.005,
+        checked_length(linear - rates[0].linear) < 0.005,
+        "{linear:?}"
+    );
+    assert!(
+        checked_length(angular - rates[0].angular) < 0.005,
         "{angular:?}"
     );
 }
@@ -400,4 +410,138 @@ fn every_hot_path_is_allocation_free_from_the_first_call() {
         })
         .unwrap();
     }
+}
+
+#[test]
+fn oblique_vertical_motion_has_no_heading_or_stride() {
+    let coord =
+        CoordSystem::try_new(Vec3::new(5., 13., 0.), Vec3::Z, Handedness::RightHanded).unwrap();
+    let rig = chain(coord);
+    let mut pose = Pose::from_rest(&rig);
+    for velocity_ws in [coord.up * 64., -coord.up * 64. + coord.forward * 0.0001] {
+        let heading = OrientationWarpInput {
+            forward_ws: coord.forward,
+            velocity_ws,
+            alpha: 1.,
+        };
+        assert_eq!(
+            solve_orientation_warp(&rig, &mut pose, &orientation(), &heading),
+            Radians::ZERO
+        );
+        assert!(!pose.has_dirty_locals());
+        let stride = StrideWarpInput {
+            pivot_ws: coord.up,
+            ankle_targets_ws: [Vec3::Z, Vec3::NEG_Z],
+            velocity_ws,
+            authored_speed: 1.,
+            alpha: 1.,
+        };
+        let out = solve_stride_warp(coord, &StrideWarpConfig::default(), &stride).unwrap();
+        assert_eq!(out.scale, 1.);
+        assert_eq!(out.ankle_targets_ws, stride.ankle_targets_ws);
+    }
+}
+
+#[test]
+fn mirrored_frames_turn_and_recoil_in_world_space() {
+    let rig = chain(CoordSystem::RH_Y_UP_POS_Z);
+    let mut pose = Pose::from_rest(&rig);
+    let frame = Affine3A::from_scale(Vec3::new(-2., 2., 2.));
+    pose.set_root(frame);
+    let heading = OrientationWarpInput {
+        forward_ws: Vec3::Z,
+        velocity_ws: Vec3::X,
+        alpha: 1.,
+    };
+    let yaw = solve_orientation_warp(&rig, &mut pose, &orientation(), &heading);
+    assert!((yaw.get() - PI / 2.).abs() < EPS);
+    for (i, expected) in [(0, Vec3::X), (2, Vec3::Z)] {
+        let forward = pose.model_lazy(&rig, BoneId(i)).transform_vector3(Vec3::Z);
+        assert!(checked_length(forward - expected * 2.) < 1e-5);
+    }
+    // The component along the reflected axis keeps its sign. The others reverse.
+    pose.reset_to_rest(&rig, frame).unwrap();
+    let mut state = HitReactionState::new(&rig);
+    let cfg = HitReactionConfig::default();
+    let hit = HitImpulse {
+        bone: BoneId(0),
+        angular_velocity_ws: Vec3::new(1., 2., 0.),
+    };
+    assert!(apply_hit_impulse(&rig, &mut pose, &cfg, &mut state, hit));
+    assert!(step_hit_reaction(&rig, &mut pose, &cfg, &mut state, 0.01));
+    assert_locals(pose.locals());
+    let forward = pose.model_lazy(&rig, BoneId(0)).transform_vector3(Vec3::Z);
+    assert!(forward.is_finite() && forward.x > 0. && forward.y < 0.);
+}
+
+#[test]
+fn extreme_warp_corrections_round_only_after_addition() {
+    let coord = CoordSystem::default();
+    let end = Transform::from_translation(Vec3::new(-3e38, 1e8, 3e38));
+    let mut cfg = traversal(end, 0.);
+    cfg.target.position_ws = Vec3::new(3e38, 1., -3e38);
+    for (time, expected) in [(0.5, Vec3::new(0., 5e7, 0.)), (1., cfg.target.position_ws)] {
+        let sample = warp_root_transform(coord, &cfg, time, end).unwrap();
+        let delta = warp_root_motion_delta(coord, &cfg, 0., time, end).unwrap();
+        assert_eq!(sample.translation, expected);
+        assert_eq!(delta.translation, expected);
+    }
+    let zero = Transform::IDENTITY;
+    assert!(warp_root_transform(coord, &cfg, 1., zero).is_none());
+    assert!(warp_root_motion_delta(coord, &cfg, 0., 1., zero).is_none());
+    // An unchanged endpoint must preserve even very small authored deltas.
+    cfg.target.position_ws = end.translation;
+    let small = Transform::from_translation(Vec3::ONE);
+    assert_eq!(
+        warp_root_motion_delta(coord, &cfg, 0., 1., small).unwrap(),
+        small
+    );
+}
+
+#[test]
+fn serde_rejects_corrupt_snapshot_data() {
+    let rig = chain(CoordSystem::default());
+    let snapshot = RagdollSnapshot::new(&rig);
+    let value = serde_json::to_value(&snapshot).unwrap();
+    assert_eq!(
+        serde_json::from_value::<RagdollSnapshot>(value.clone()).unwrap(),
+        snapshot
+    );
+    let mut bad = value.clone();
+    bad["mapped"] = serde_json::json!([]);
+    assert!(serde_json::from_value::<RagdollSnapshot>(bad).is_err());
+    let mut bad = value;
+    bad["locals"][0]["rotation"] = serde_json::json!([0, 0, 0, 0]);
+    assert!(serde_json::from_value::<RagdollSnapshot>(bad).is_err());
+    // JSON cannot represent NaN. A finite f64 outside the f32 range decodes to infinity.
+    let mut bad = serde_json::to_value(&snapshot).unwrap();
+    bad["locals"][0]["translation"][0] = serde_json::json!(1e100);
+    assert!(serde_json::from_value::<RagdollSnapshot>(bad).is_err());
+    for field in ["offset", "rate"] {
+        let mut bad = serde_json::to_value(HitReactionState::new(&rig)).unwrap();
+        bad["joints"][0][field][0] = serde_json::json!(1e100);
+        assert!(serde_json::from_value::<HitReactionState>(bad).is_err());
+    }
+}
+
+#[test]
+fn huge_outward_rate_stays_finite_and_round_trips() {
+    let rig = chain(CoordSystem::default());
+    let mut pose = Pose::from_rest(&rig);
+    let mut state = HitReactionState::new(&rig);
+    let cfg = HitReactionConfig::default();
+    let hit = HitImpulse {
+        bone: BoneId(0),
+        angular_velocity_ws: Vec3::new(3e38, 3e38, 0.),
+    };
+    assert!(apply_hit_impulse(&rig, &mut pose, &cfg, &mut state, hit));
+    assert!(step_hit_reaction(&rig, &mut pose, &cfg, &mut state, 0.001));
+    assert_locals(pose.locals());
+    let angle = checked_angle(pose.local(BoneId(0)).rotation, Quat::IDENTITY);
+    assert!((angle - cfg.max_angle.get()).abs() < EPS);
+    let encoded = serde_json::to_vec(&state).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<HitReactionState>(&encoded).unwrap(),
+        state
+    );
 }

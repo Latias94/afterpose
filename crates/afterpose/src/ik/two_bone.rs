@@ -10,7 +10,7 @@ use super::{
     try_invert_affine_fast, weighted_correction, wide_cross, wide_dot,
 };
 use crate::math::*;
-use crate::{BoneId, Pose, Radians, Skeleton};
+use crate::{BoneId, Pose, Radians, Skeleton, Transform};
 use glam::{Affine3A, Mat3A, Quat, Vec3};
 
 /// Align `bone` to a world orientation after [`apply_two_bone_ik`], [`super::apply_fabrik`]
@@ -38,14 +38,29 @@ pub fn apply_end_effector_rotation(
     if weight == 0.0 {
         return true;
     }
-    let Some(mut local) = pose.local(bone).validate_finite_unit() else {
-        return false;
-    };
     // Preview the same parent model as lazy FK without clearing dirty bits on failure.
     let parent = preview_parent(skeleton, pose, bone);
-    let Some(inv) = try_invert_affine(parent) else {
+    let Some(rotation) =
+        end_effector_rotation(parent, pose.local(bone), target_world_rotation, weight)
+    else {
         return false;
     };
+    pose.set_local_rotation(skeleton, bone, rotation);
+    true
+}
+
+// Check FK with the complete candidate local before committing either component.
+pub(crate) fn end_effector_rotation(
+    parent: Affine3A,
+    local: Transform,
+    target_world_rotation: Quat,
+    weight: f32,
+) -> Option<Quat> {
+    if target_world_rotation.to_array() == [0.0; 4] {
+        return None;
+    }
+    let mut local = local.validate_finite_unit()?;
+    let inv = try_invert_affine(parent)?;
     // A nonzero, unnormalized target may be too small to square in f32.
     let target = if quat_length_sq(target_world_rotation) <= EPS_SQ {
         let components = target_world_rotation.to_array();
@@ -65,7 +80,7 @@ pub fn apply_end_effector_rotation(
     {
         let magnitude = axis.abs().max_element();
         if scale == 0.0 || !magnitude.is_normal() {
-            return false;
+            return None;
         }
         // Very large parent scales otherwise put the inverse below the extraction threshold.
         if magnitude <= EPS {
@@ -75,9 +90,7 @@ pub fn apply_end_effector_rotation(
             *axis = -*axis;
         }
     }
-    let Some(desired) = strict_rotation(basis) else {
-        return false;
-    };
+    let desired = strict_rotation(basis)?;
     let current = local.rotation;
     let relative = quat_mul(desired, current.conjugate());
     let delta = quat_abs(relative);
@@ -86,11 +99,9 @@ pub fn apply_end_effector_rotation(
     } else {
         quat_normalize(quat_mul(weighted_correction(delta, weight), current))
     };
-    if !(parent * local.to_affine3a()).is_finite() {
-        return false;
-    }
-    pose.set_local_rotation(skeleton, bone, local.rotation);
-    true
+    (parent * local.to_affine3a())
+        .is_finite()
+        .then_some(local.rotation)
 }
 
 // Check the relative volume before narrowing the orthogonal frame. This also

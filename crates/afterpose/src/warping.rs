@@ -37,8 +37,17 @@ fn smoothstep(t: f32) -> f32 {
 }
 
 fn horizontal(v: Vec3, up: Vec3) -> Vec3 {
-    // Avoid amplifying an imperfect unit length into a false vertical heading.
-    vec3_cross(up, vec3_cross(v, up))
+    // Normalizing an oblique up vector can change its last bits. Reject
+    // near-parallel residuals before they can be normalized into a heading.
+    let [v, up] = [v, up].map(|v| v.to_array().map(f64::from));
+    let vertical = dot_wide(v, up) / dot_wide(up, up);
+    let h = core::array::from_fn(|i| v[i] - up[i] * vertical);
+    let sq = dot_wide(h, h);
+    if sq <= f64::from(EPS_SQ) || sq <= 1e-10 * dot_wide(v, v) {
+        Vec3::ZERO
+    } else {
+        Vec3::from_array(h.map(|x| x as f32))
+    }
 }
 
 fn yaw_between(from: Vec3, to: Vec3, up: Vec3) -> f32 {
@@ -78,6 +87,7 @@ pub struct OrientationWarpInput {
 
 /// Turn the pelvis toward travel about character up, keeping the final spine
 /// joint's world orientation fixed. An empty spine leaves the turn uncompensated.
+/// Parent frames must be rigid or uniformly scaled, including reflections.
 /// Returns the applied signed yaw. Invalid chains, stationary samples and
 /// unusable directions return zero without changing local transforms.
 pub fn solve_orientation_warp(
@@ -119,8 +129,7 @@ pub fn solve_orientation_warp(
             Some(p) => pose.model_lazy(skeleton, p),
             None => pose.root(),
         };
-        let frame = extract_rotation_or_identity(parent.matrix3);
-        let axis = quat_mul_vec3(frame.conjugate(), up);
+        let axis = local_axial_vector(parent.matrix3, up);
         let angle = if bone == config.pelvis { yaw } else { counter };
         let turn = quat_from_axis_angle(axis, angle);
         let rotation = quat_normalize(quat_mul(turn, pose.local(bone).rotation));
@@ -295,6 +304,20 @@ impl MotionWarpConfig {
         Some(smoothstep(fraction.clamp(0.0, 1.0) as f32))
     }
 
+    fn translate(&self, sample: Vec3, phase: f64) -> Vec3 {
+        Vec3::from_array(core::array::from_fn(|i| {
+            let end = f64::from(self.authored_end.translation[i]);
+            let goal = f64::from(self.target.position_ws[i]);
+            let sample = f64::from(sample[i]);
+            // Preserve the exact sync point even if the goal is tiny relative to the end.
+            if phase == 1.0 && sample == end {
+                goal as f32
+            } else {
+                (sample + (goal - end) * phase) as f32
+            }
+        }))
+    }
+
     fn correction(&self, coord: CoordSystem) -> Option<(Vec3, f32)> {
         let up = vec3_normalize_checked(coord.up)?;
         let forward = vec3_normalize_checked(horizontal(coord.forward, up))?;
@@ -327,13 +350,7 @@ pub fn warp_root_transform(
     let phase = config.phase(time)?;
     let (up, yaw) = config.correction(coord)?;
     if phase > 0.0 {
-        let end = config.authored_end.translation;
-        let goal = config.target.position_ws;
-        root.translation = if phase == 1.0 {
-            goal + (root.translation - end)
-        } else {
-            root.translation + (goal - end) * phase
-        };
+        root.translation = config.translate(root.translation, f64::from(phase));
         root.rotation = quat_normalize(quat_mul(
             quat_from_axis_angle(up, yaw * phase),
             root.rotation,
@@ -359,8 +376,7 @@ pub fn warp_root_motion_delta(
     let b = config.phase(to_time)?;
     let (up, yaw) = config.correction(coord)?;
     if a != b {
-        delta.translation +=
-            (config.target.position_ws - config.authored_end.translation) * (b - a);
+        delta.translation = config.translate(delta.translation, f64::from(b) - f64::from(a));
     }
     // (C_b Q_b) (C_a Q_a)^-1 = C_b (Q_b Q_a^-1) C_a^-1.
     let before = quat_from_axis_angle(up, -yaw * a);

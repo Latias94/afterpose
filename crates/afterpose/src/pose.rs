@@ -405,9 +405,16 @@ impl Pose {
     pub fn set_local(&mut self, skeleton: &Skeleton, bone: BoneId, transform: Transform) {
         assert_eq!(self.len(), skeleton.len());
         assert!(bone.index() < self.len());
+        self.mark_subtree_model_dirty(skeleton, bone);
+        self.set_local_in_dirty_subtree(bone, transform);
+    }
+
+    /// Requires the entire subtree to have been invalidated by an earlier edit.
+    #[inline]
+    pub(crate) fn set_local_in_dirty_subtree(&mut self, bone: BoneId, transform: Transform) {
+        debug_assert!(self.is_model_dirty(bone));
         self.local[bone.index()] = transform;
         self.set_local_dirty_bit(bone.index());
-        self.mark_subtree_model_dirty(skeleton, bone);
     }
 
     /// Writes only a bone's local rotation (normalized by caller or [`Pose::finalize_rotations`]).

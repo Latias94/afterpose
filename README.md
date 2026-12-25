@@ -33,7 +33,7 @@ The minimum supported Rust version (MSRV) is **1.85** for `afterpose` and `after
 | [`afterpose`](https://github.com/Latias94/afterpose/tree/main/crates/afterpose) | Core skeletal pose post-processing pipeline: Skeleton/Pose/FK, Spring Damper, Pose Inertialization (`Spring` & `DeadBlend`), Two-Bone/Aim/Look-At/FABRIK/Tree-FABRIK/CCD IK, Full-Body Coupling, Node Constraints (`VRMC_node_constraint`), Unified Spring Bone Physics, Bipedal Foot-Planting IK, Angular Velocity Limiter, and `PosePipeline`. | Yes (`alloc`) | Yes |
 | [`afterpose-motion-matching`](https://github.com/Latias94/afterpose/tree/main/crates/afterpose-motion-matching) | Standalone deterministic Motion Matching: seconds-based `FeatureSchema`, shared multi-DB isotropic `NormalizationSet`, clip-aligned 2-level 64/16 `AabbIndex` with `BlockTransition` and tag bitmasks, exact optimality under negative continuing bias, white-box `CostBreakdown`, spring `TrajectoryPredictor`, and Tier 1 rollback `MatcherState`. | Yes (`alloc`) | Yes |
 | [`afterpose-rapier3d`](https://github.com/Latias94/afterpose/tree/main/crates/afterpose-rapier3d) | [`SpatialQuery`](https://github.com/Latias94/afterpose/blob/main/crates/afterpose/src/spatial_query.rs) bridge for [`rapier3d`](https://crates.io/crates/rapier3d) `0.36` with deterministic equal-distance tie-breaking, surface witnesses, and generation-validated `CarrierId` tracking for moving/tilting platforms. | `std` | Yes |
-| [`afterpose-sandbox`](https://github.com/Latias94/afterpose/tree/main/crates/afterpose-sandbox) | Cross-platform (`Native` + `wasm32-unknown-unknown`) interactive 3D visual debugger built with `wgpu 30`, `winit 0.30`, and `egui 0.38`, featuring 7 interactive scenes, `DebugSink` gizmos, offscreen Retina PNG capture, and `.glb`/`.gltf` skeleton drag-and-drop preview. | `std` | Yes |
+| [`afterpose-sandbox`](https://github.com/Latias94/afterpose/tree/main/crates/afterpose-sandbox) | Cross-platform (`Native` + `wasm32-unknown-unknown`) interactive 3D visual debugger built with `wgpu 30`, `winit 0.30`, and `egui 0.38`, featuring 8 interactive scenes, `DebugSink` gizmos, offscreen Retina PNG capture, and `.glb`/`.gltf` skeleton drag-and-drop preview. | `std` | Yes |
 | [`afterpose-tests`](https://github.com/Latias94/afterpose/tree/main/crates/afterpose-tests) | Cross-crate tests for the seven-stage pipeline, rollback on a moving Rapier elevator, allocation counts and stress stability. | `std` | Tests only |
 
 `afterpose-rapier3d` streams filtered BVH candidates without heap allocation. Ray and sphere casts against `Ball`, `Capsule` and `HalfSpace` use analytic intersections, including initial penetration. `Cuboid` initial contacts are also analytic. Other paths, including separated sphere sweeps against cuboids, can invoke allocating Parry routines. Custom filters and dispatchers have their own allocation costs.
@@ -154,13 +154,13 @@ assert!(final_pose.locals().iter().all(|t| t.is_finite()));
 
 ## Interactive 3D Sandbox (`wgpu` + `egui`)
 
-Run the 7-scene interactive debugger natively (supports mouse orbit/pan/zoom, keyboard `1`–`7` / `Space` / `R`, and `.glb`/`.gltf` drag-and-drop):
+Press `1`–`8` to switch scenes, `Space` to pause and `R` to reframe. In [Scene 8 · Retargeting](https://frankorz.com/afterpose/sandbox/?scene=retarget), toggle **Limb IK correction** to compare foot contact and hand reach across two rigs. The native debugger supports mouse orbit, pan and zoom, plus `.glb`/`.gltf` drag-and-drop.
 
 ```bash
 cargo run --release -p afterpose-sandbox
 ```
 
-Render all 7 scenes offscreen via native GPU (2× Retina PNGs):
+Render all 8 scenes offscreen via native GPU (2× Retina PNGs). Use `--scene retarget` for Scene 8 alone.
 
 ```bash
 cargo run --release -p afterpose-sandbox -- \

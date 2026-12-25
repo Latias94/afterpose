@@ -21,7 +21,7 @@ use afterpose::ik::{
     apply_two_bone_ik, solve_aim_ik_raw,
 };
 use afterpose::inertialize::{InertializerConfig, InertializerState, TransitionMode};
-use afterpose::math::{quat_from_axis_angle, vec3_length};
+use afterpose::math::quat_from_axis_angle;
 use afterpose::pipeline::PosePipeline;
 use afterpose::spring_bone::{
     ColliderShape, ExternalForceInput, ProceduralWindConfig, SpringColliderConfig,
@@ -37,6 +37,7 @@ use afterpose_motion_matching::{
     TrajectoryPredictorState, search_aabb, step_matcher,
 };
 use afterpose_rapier3d::{RapierSpatialQuery, body_handle_from_carrier_id, carrier_id_for_body};
+use afterpose_tests::assertions::*;
 use afterpose_tests::fixtures::Humanoid64;
 use glam::{Affine3A, Mat4, Quat, Vec3};
 use rapier3d::math::Vector as RapierVector;
@@ -541,7 +542,7 @@ fn penetrating_sphere_casts_allocate_nothing() {
                 panic!("missing overlap for {label}")
             };
             assert_eq!(hit.distance, 0.0);
-            assert!(vec3_length(hit.point) < 1e-6);
+            assert!(checked_length(hit.point) < 1e-6);
             assert_eq!(hit.normal, Vec3::Y);
         }
     }
@@ -830,14 +831,18 @@ fn retarget_dirty_and_clean_64_bone_frames_with_and_without_limb_ik() {
         let map = RetargetMap::build(skel, skel, &cfg).unwrap();
         let mut scratch = RetargetScratch::new(&map);
         let mut src = Pose::from_rest(skel);
-        let mut tgt = Pose::from_rest(skel);
+        let mut dirty = Pose::from_rest(skel);
+        let mut clean = Pose::from_rest(skel);
         src.set_local_rotation(skel, rig.l_forearm, quat_from_axis_angle(Vec3::Y, 0.4));
         assert_zero_allocs("retarget_pose", || {
-            retarget_pose(&map, &src, &mut tgt, &mut scratch).unwrap();
+            assert!(src.models_if_synced().is_none());
+            retarget_pose(&map, &src, &mut dirty, &mut scratch).unwrap();
             src.refresh_all(skel);
-            retarget_pose(&map, &src, &mut tgt, &mut scratch).unwrap();
+            assert!(src.models_if_synced().is_some());
+            retarget_pose(&map, &src, &mut clean, &mut scratch).unwrap();
         });
-        assert!(tgt.models_if_synced().is_some());
+        assert_same_retarget(&dirty, &clean);
+        assert_ne!(clean.locals(), skel.rest_locals());
     }
 }
 
@@ -851,6 +856,7 @@ fn retarget_four_limbs_across_proportions_allocates_nothing_from_first_frame() {
     let mut scratch = RetargetScratch::new(&map);
     let mut input = Pose::from_rest(&src);
     let mut output = Pose::from_rest(&tgt);
+    let mut clean = Pose::from_rest(&tgt);
     let wrist = cfg.ik_limbs[1].tgt_tip;
     let before = output.model_lazy(&tgt, wrist);
     assert_zero_allocs("four-limb retarget", || {
@@ -860,15 +866,22 @@ fn retarget_four_limbs_across_proportions_allocates_nothing_from_first_frame() {
                 cfg.ik_limbs[1].src_mid,
                 quat_from_axis_angle(Vec3::X, frame as f32 * 0.01),
             );
-            if frame % 2 == 0 {
-                input.refresh_all(&src);
-            }
             retarget_pose(&map, &input, &mut output, &mut scratch).unwrap();
-            assert!(output.model_if_synced(wrist).unwrap().is_finite());
+            input.refresh_all(&src);
+            retarget_pose(&map, &input, &mut clean, &mut scratch).unwrap();
+            assert_same_retarget(&output, &clean);
         }
     });
     assert_ne!(
         output.model_if_synced(wrist).unwrap().translation,
         before.translation
     );
+}
+
+fn assert_same_retarget(dirty: &Pose, clean: &Pose) {
+    assert_locals(dirty.locals());
+    assert_eq!(dirty.locals(), clean.locals());
+    let models = dirty.models_if_synced().unwrap();
+    assert!(models.iter().all(|m| m.is_finite()));
+    assert_eq!(models, clean.models_if_synced().unwrap());
 }

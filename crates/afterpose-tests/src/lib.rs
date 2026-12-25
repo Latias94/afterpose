@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod assertions;
+
 /// Reusable 64-bone standard humanoid and realistic Motion Matching dataset builders
 /// shared across integration tests, stress tests, and Criterion benchmarks.
 pub mod fixtures {

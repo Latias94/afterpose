@@ -1,6 +1,6 @@
 ---
 interface Props {
-  scene?: 'inertialization' | 'two-bone' | 'fabrik-ccd' | 'foot-ik' | 'look-at' | 'spring-bone' | 'motion-matching';
+  scene?: 'inertialization' | 'two-bone' | 'fabrik-ccd' | 'foot-ik' | 'look-at' | 'spring-bone' | 'motion-matching' | 'retarget';
 }
 const { scene } = Astro.props;
 const base = import.meta.env.BASE_URL.replace(/\/?$/, '/');

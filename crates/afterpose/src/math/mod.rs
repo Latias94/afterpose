@@ -14,6 +14,7 @@ mod affine;
 mod quat;
 mod scalar;
 
+pub(crate) use affine::{dot_wide, local_axial_vector};
 pub use affine::{
     extract_rotation_or_identity, mat3a_mul_vec3, try_invert_affine, try_invert_mat3a,
     vec3_angle_between, vec3_cross, vec3_deadzone, vec3_dot, vec3_length, vec3_length_sq,

@@ -1,10 +1,10 @@
 ---
 title: Live 3D sandbox
-description: Explore seven scenes in a browser, inspect a native glTF skeleton or capture Retina PNGs.
+description: Explore eight scenes in a browser, inspect a native glTF skeleton or capture Retina PNGs.
 ---
 import SandboxLink from '../../../components/SandboxLink.astro';
 
-Click the canvas to focus it. Press **1–7** to switch scenes, **Space** to pause or resume and **R** to reframe the camera. Drag with the left mouse button to orbit, drag with the right to pan and scroll to zoom. On narrow screens, open **Controls** for the inspector.
+Click the canvas to focus it. Press **1–8** to switch scenes, **Space** to pause or resume and **R** to reframe the camera. Drag with the left mouse button to orbit, drag with the right to pan and scroll to zoom. On narrow screens, open **Controls** for the inspector.
 
 **Step** pauses and advances 1/60 second. **Reset** rebuilds the current demo. Try **Joint Axes**, **Debug Gizmos** and **Terrain/Colliders** while paused to separate the solver inputs from the shaded skeleton.
 
@@ -50,6 +50,12 @@ Change walking speed. Compare the position, facing, hip speed and foot pose bars
 
 <SandboxLink scene="motion-matching">Launch scene 7</SandboxLink>
 
+## 8 · Retargeting
+
+Compare the source on the left with a taller target on the right. Adjust **Reach** and toggle **Limb IK correction**. Amber lines show the gaps between the target’s hands and feet and their goals. Mint rings mark foot contact independently on each rig.
+
+<SandboxLink scene="retarget">Launch scene 8</SandboxLink>
+
 ## Native preview and capture
 
 Run the native app and drop a `.glb` or `.gltf` onto its window. It reads the rest hierarchy, keeping skin joints and their ancestors, or all nodes in an unskinned file. Mesh rendering and clip playback are outside this preview. Drag-and-drop is native only.
@@ -60,7 +66,7 @@ cargo run --locked --release -p afterpose-sandbox -- \
   --screenshot ./screenshots --scene all --width 1440 --height 900 --frames 90
 ```
 
-Offscreen capture needs a native GPU adapter. Logical dimensions are doubled for Retina PNGs, so this writes 2880 × 1800 images after 90 steps at 60 Hz. Replace `all` with `inertialize`, `two-bone`, `fabrik-ccd`, `foot-ik`, `look-at`, `spring-bone` or `motion-matching`. The web link for scene 1 also accepts `inertialization`.
+Offscreen capture needs a native GPU adapter. Logical dimensions are doubled for Retina PNGs, so this writes 2880 × 1800 images after 90 steps at 60 Hz. Replace `all` with `inertialize`, `two-bone`, `fabrik-ccd`, `foot-ik`, `look-at`, `spring-bone`, `motion-matching` or `retarget`. The web link for scene 1 also accepts `inertialization`.
 
 ## Build the browser bundle
 

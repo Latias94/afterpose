@@ -6,11 +6,10 @@ use afterpose::{
     Transform,
     ik::*,
     inertialize::*,
-    math::{
-        cos, quat_from_axis_angle, quat_length_sq, sin, sqrt, try_invert_affine, vec3_length_sq,
-    },
+    math::{cos, quat_from_axis_angle, sin, try_invert_affine, vec3_length_sq},
     spring_bone::*,
 };
+use afterpose_tests::assertions::*;
 use glam::{Affine3A, Mat4, Vec3, vec3};
 
 const DT: f32 = 1. / 60.;
@@ -200,12 +199,7 @@ impl Playback {
             dt,
             &mut NoopDebugSink,
         );
-        for local in self.pose.locals() {
-            assert!(
-                local.is_finite() && (sqrt(quat_length_sq(local.rotation)) - 1.).abs() < 1e-4,
-                "frame {frame}: {local:?}"
-            );
-        }
+        assert_locals(self.pose.locals());
         self.pose
             .write_skin_matrices(sk, &r.inverse_bind, &mut self.skin)
             .unwrap();
@@ -332,7 +326,7 @@ fn deep_chain_fk_and_fabrik() {
     let tip = BoneId(511);
     let goal = vec3(2., 3., 0.5);
     let initial = Vec3::from(pose.model_lazy(&sk, tip).translation).distance(goal);
-    let cfg = ChainIkConfig {
+    let mut cfg = ChainIkConfig {
         joints: (0..512)
             .map(|i| ChainIkJointConfig {
                 bone: BoneId(i),
@@ -346,23 +340,24 @@ fn deep_chain_fk_and_fabrik() {
         max_angular_delta: None,
         init_mode: ChainIkInitMode::Deterministic,
     };
-    let result = apply_fabrik(
-        &sk,
-        &mut pose,
-        &cfg,
-        goal,
-        &mut SolverScratch::with_capacity(512),
+    let mut scratch = SolverScratch::with_capacity(512);
+    let mut short = pose.clone();
+    let result = apply_fabrik(&sk, &mut short, &cfg, goal, &mut scratch);
+    let residual = check_chain_residual(&short, goal, result);
+    assert!(
+        result.iterations > 0 && residual < initial * 0.02,
+        "{result:?}"
     );
-    assert!(result.iterations > 0 && result.final_distance < initial);
+
+    // Allow up to one sweep per link for full convergence from the same sample.
+    cfg.max_iterations = sk.len() as u32;
+    let result = apply_fabrik(&sk, &mut pose, &cfg, goal, &mut scratch);
+    let residual = check_chain_residual(&pose, goal, result);
+    assert!(result.reached && residual <= cfg.tolerance, "{result:?}");
     assert!(
         pose.refresh_all_and_models(&sk)
             .iter()
             .all(|m| m.is_finite())
-    );
-    assert!(
-        pose.locals()
-            .iter()
-            .all(|t| t.is_finite() && (sqrt(quat_length_sq(t.rotation)) - 1.).abs() < 1e-4)
     );
 }
 

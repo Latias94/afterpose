@@ -189,14 +189,14 @@ impl Retarget {
             let hand = dest + (source.pos(arm.wrist) - hips) * ARMS;
             let foot = source.pos(ankle);
             let ground = vec3(foot.x * HIPS, foot.y, foot.z * HIPS);
-            for (id, goal) in [(arm.wrist, hand), (ankle, ground)] {
-                let actual = target.pos(id);
+            let target_foot = target.pos(ankle);
+            for (actual, goal) in [(target.pos(arm.wrist), hand), (target_foot, ground)] {
                 self.max_error = self.max_error.max(actual.distance(goal));
                 g.draw_sphere(goal + OFFSET, 0.049, AMBER);
                 g.draw_line(goal + OFFSET, actual + OFFSET, AMBER);
             }
-            if foot.y <= SOLE + 0.001 {
-                for p in [foot - OFFSET, ground + OFFSET] {
+            for p in [foot - OFFSET, target_foot + OFFSET] {
+                if (p.y - SOLE).abs() <= 0.001 {
                     let floor = vec3(p.x, 0.005, p.z);
                     g.draw_line(p, floor, MINT);
                     g.ring(floor, Vec3::Y, 0.105, MINT);
@@ -217,6 +217,12 @@ impl Retarget {
 
 #[test]
 fn goals_stay_aligned_across_a_stride_and_diverge_without_ik() {
+    let has_ring = |scene: &Scene, target: bool| {
+        scene
+            .debug
+            .line_segments(MINT)
+            .any(|(a, b)| (a.x > 0.) == target && a.y == b.y)
+    };
     let mut scene = Scene::new(Kind::Retarget);
     for _ in 0..120 {
         scene.step(1. / 60.);
@@ -224,9 +230,8 @@ fn goals_stay_aligned_across_a_stride_and_diverge_without_ik() {
             unreachable!()
         };
         assert!(r.max_error < 0.001, "{} at {}", scene.metric, scene.time);
-        for color in [AMBER, MINT] {
-            assert!(scene.debug.line_segments(color).next().is_some());
-        }
+        assert!(scene.debug.line_segments(AMBER).next().is_some());
+        assert!(has_ring(&scene, false) && has_ring(&scene, true));
     }
     let Demo::Retarget(r) = &mut scene.demo else {
         unreachable!()
@@ -237,4 +242,21 @@ fn goals_stay_aligned_across_a_stride_and_diverge_without_ik() {
         unreachable!()
     };
     assert!(r.max_error > 0.01);
+    // With correction off, a planted source can have both target feet off the floor.
+    let mut saw_gap = false;
+    for _ in 0..120 {
+        scene.step(1. / 60.);
+        let ankles = scene
+            .rig
+            .body
+            .unwrap()
+            .legs
+            .unwrap()
+            .map(|[_, _, ankle, _]| scene.rig.pos(ankle));
+        let contact = ankles.iter().any(|p| (p.y - SOLE).abs() <= 0.001);
+        assert!(has_ring(&scene, false));
+        assert_eq!(has_ring(&scene, true), contact, "{ankles:?}");
+        saw_gap |= !contact;
+    }
+    assert!(saw_gap);
 }

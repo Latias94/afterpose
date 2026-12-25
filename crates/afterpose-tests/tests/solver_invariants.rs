@@ -15,6 +15,7 @@ use afterpose::{
     spring_bone::*,
 };
 use afterpose_motion_matching::*;
+use afterpose_tests::assertions::*;
 use afterpose_tests::fixtures::Humanoid64;
 use glam::{Affine3A, Quat, Vec3, vec3};
 use proptest::{prelude::*, test_runner::RngSeed};
@@ -29,7 +30,9 @@ fn chain(offsets: &[Vec3]) -> Skeleton {
 }
 
 fn position(p: &Pose, id: BoneId) -> Vec3 {
-    p.model_if_synced(id).unwrap().translation.into()
+    let model = p.model_if_synced(id).unwrap();
+    assert!(model.is_finite());
+    model.translation.into()
 }
 
 fn limb(target: Vec3) -> TwoBoneIkParams {
@@ -94,12 +97,13 @@ proptest! {
             ..limb(target)
         };
         let result = apply_two_bone_ik(&sk, &mut pose, &params);
+        assert_locals(pose.locals());
         let mid = position(&pose, params.mid);
         let end = position(&pose, params.end);
         prop_assert!(result);
-        prop_assert!(vec3_length(end - target) <= 1e-4);
-        prop_assert!((vec3_length(mid) - a).abs() <= 1e-5);
-        prop_assert!((vec3_length(end - mid) - b).abs() <= 1e-5);
+        prop_assert!(checked_length(end - target) <= 1e-4);
+        prop_assert!((checked_length(mid) - a).abs() <= 1e-5);
+        prop_assert!((checked_length(end - mid) - b).abs() <= 1e-5);
         prop_assert!(vec3_dot(mid, vec3_cross(aim, pole)).abs() <= 1e-5);
         prop_assert!(vec3_dot(mid, pole) > 0.);
     }
@@ -113,6 +117,7 @@ proptest! {
         for curve in [SoftenCurve::Rational, SoftenCurve::Exponential] {
             let mut pose = Pose::from_rest(&sk);
             let mut previous = [Quat::IDENTITY; 2];
+            let mut last_reach = 0.;
             // Advance by one full reach per second. The hard clamp would exceed 40 rad/s.
             for i in 144..=288 {
                 pose.reset_to_rest(&sk, Affine3A::IDENTITY).unwrap();
@@ -128,16 +133,26 @@ proptest! {
                 );
                 for (j, last) in previous.iter_mut().enumerate() {
                     let q = pose.local(BoneId(j as u16)).rotation;
-                    let speed = quat_angle_between(*last, q) * 240.;
-                    prop_assert!(q.is_finite() && (i == 144 || speed < 6.));
+                    let speed = checked_angle(*last, q) * 240.;
+                    prop_assert!(i == 144 || speed < 6.);
                     *last = q;
                 }
-                if i == 144 {
-                    prop_assert!(vec3_length(position(&pose, BoneId(2)) - goal) < 1e-4);
+                let tip = position(&pose, BoneId(2));
+                let reach = tip.x / (2. * length);
+                let requested = i as f32 / 240.;
+                prop_assert!(checked_length(tip - Vec3::X * tip.x) < 1e-5);
+                prop_assert!(reach <= requested.min(1.) + 1e-5);
+                if requested <= soften {
+                    prop_assert!((reach - requested).abs() < 1e-5);
+                }
+                if i > 144 {
+                    prop_assert!(reach > last_reach && reach - last_reach <= 1. / 240. + 1e-5);
                 }
                 if i == 240 {
-                    prop_assert!(position(&pose, BoneId(2)).x < 1.99 * length);
+                    // At one full reach both curves traverse about 60% of the soft zone.
+                    prop_assert!((0.58..0.64).contains(&((reach - soften) / (1. - soften))));
                 }
+                last_reach = reach;
             }
         }
     }
@@ -183,16 +198,19 @@ proptest! {
                     quat_from_axis_angle(Vec3::Y, if i == 1 { -1. } else { 1. }),
                 );
             }
-            let result = solve(&sk, &mut pose, &cfg, vec3(x, y, z), &mut scratch);
-            prop_assert!(result.iterations > 0 && result.final_distance.is_finite());
+            let goal = vec3(x, y, z);
+            let result = solve(&sk, &mut pose, &cfg, goal, &mut scratch);
+            let residual = check_chain_residual(&pose, goal, result);
+            prop_assert!(result.iterations > 0);
+            prop_assert_eq!(result.reached, residual <= cfg.tolerance);
             for i in 0..3 {
                 let (s, t) = swing_twist_decompose(pose.local(BoneId(i)).rotation, Vec3::Y);
-                prop_assert!(quat_angle_between(s, Quat::IDENTITY) <= cone + 1e-5);
+                prop_assert!(checked_angle(s, Quat::IDENTITY) <= cone + 1e-5);
                 let angle = quat_to_scaled_axis(quat_abs(t)).y;
                 prop_assert!((-twist - 1e-5..=twist * 0.5 + 1e-5).contains(&angle));
                 let delta = position(&pose, BoneId(i + 1)) - position(&pose, BoneId(i));
                 prop_assert!(
-                    (vec3_length(delta) - sk.rest_local(BoneId(i + 1)).translation.y).abs() <= 1e-5
+                    (checked_length(delta) - sk.rest_local(BoneId(i + 1)).translation.y).abs() <= 1e-5
                 );
             }
         }
@@ -249,6 +267,7 @@ proptest! {
                     1. / 60.,
                     &mut NoopDebugSink,
                 );
+                assert_locals(pose.locals());
                 for (j, leg) in cfg.legs.iter().enumerate() {
                     let step = plan.legs[j];
                     prop_assert!(step.hit && step.locked && step.weight == 1.);
@@ -260,16 +279,17 @@ proptest! {
                             .transform_point3(ankle);
                     }
                     prop_assert!(
-                        vec3_length(ankle - platform.0.transform_point3(anchors[j])) < 0.001
+                        checked_length(ankle - platform.0.transform_point3(anchors[j])) < 0.001
                     );
-                    prop_assert!(vec3_length(ankle - step.ankle_target_ws) < 0.001);
+                    prop_assert!(checked_length(ankle - step.ankle_target_ws) < 0.001);
                     let up = model.transform_vector3(Vec3::Y);
+                    prop_assert!(up.is_finite() && step.ground_normal_ws.is_finite());
                     prop_assert!(vec3_angle_between(Vec3::Y, up) <= cfg.max_slope.get() + 1e-5);
                     prop_assert!(
                         (vec3_angle_between(Vec3::Y, step.ground_normal_ws) - tilt.min(0.35)).abs()
                             < 1e-5
                     );
-                    prop_assert!(vec3_length(up - step.ground_normal_ws) < 1e-4);
+                    prop_assert!(checked_length(up - step.ground_normal_ws) < 1e-4);
                 }
             }
         }
@@ -351,15 +371,16 @@ proptest! {
                     1. / 60.,
                     &mut NoopDebugSink,
                 );
+                assert_locals(pose.locals());
                 prop_assert_eq!(state.sim_ticks, i + 1);
                 let mut parent = Vec3::ZERO;
                 for (j, n) in state.nodes.iter().enumerate() {
                     let p = n.curr_pos;
-                    prop_assert!((vec3_length(p - parent) - [1., 0.4][j]).abs() <= 1e-4);
+                    prop_assert!((checked_length(p - parent) - [1., 0.4][j]).abs() <= 1e-4);
                     let distance = match shape {
-                        ColliderShape::Sphere { .. } => vec3_length(p - center) - radius,
+                        ColliderShape::Sphere { .. } => checked_length(p - center) - radius,
                         ColliderShape::Capsule { .. } => {
-                            vec3_length(p - center - Vec3::Z * p.z.clamp(-0.2, 0.2)) - radius
+                            checked_length(p - center - Vec3::Z * p.z.clamp(-0.2, 0.2)) - radius
                         }
                         _ => -0.04 - p.x,
                     };
@@ -367,9 +388,9 @@ proptest! {
                         skin - distance <= 1e-4,
                         "{shape:?} at {i}/{j}, {p:?}, clearance {distance}"
                     );
-                    prop_assert!(vec3_length(p - n.prev_pos) < 0.3);
+                    prop_assert!(checked_length(p - n.prev_pos) < 0.3);
                     let fk = Vec3::from(pose.model_lazy(&sk, BoneId(j as u16 + 2)).translation);
-                    prop_assert!(vec3_length(fk - shift - p) < 2e-4);
+                    prop_assert!(checked_length(fk - shift - p) < 2e-4);
                     parent = p;
                 }
             }
@@ -487,9 +508,9 @@ proptest! {
         for i in 0..sk.len() {
             let id = BoneId(i as u16);
             let (a, b) = (input.local(id), output.local(id));
-            prop_assert!(quat_angle_between(a.rotation, b.rotation) <= 1e-5);
-            prop_assert!(vec3_length(a.translation - b.translation) <= 1e-5);
-            prop_assert!(vec3_length(position(&input, id) - position(&output, id)) <= 1e-5);
+            prop_assert!(checked_angle(a.rotation, b.rotation) <= 1e-5);
+            prop_assert!(checked_length(a.translation - b.translation) <= 1e-5);
+            prop_assert!(checked_length(position(&input, id) - position(&output, id)) <= 1e-5);
         }
     }
 
@@ -518,12 +539,13 @@ proptest! {
         );
         input.refresh_all(&src);
         retarget_pose(&map, &input, &mut output, &mut RetargetScratch::new(&map)).unwrap();
+        assert_locals(output.locals());
         for (foot, hand) in [(BoneId(3), BoneId(6)), (BoneId(9), BoneId(12))] {
             let p = position(&input, foot);
             let goal = vec3(p.x * height, p.y, p.z * height);
-            prop_assert!(vec3_length(position(&output, foot) - goal) < 1e-4);
+            prop_assert!(checked_length(position(&output, foot) - goal) < 1e-4);
             let wrist = hips * height + (position(&input, hand) - hips) * arm;
-            prop_assert!(vec3_length(position(&output, hand) - wrist) < 1e-4);
+            prop_assert!(checked_length(position(&output, hand) - wrist) < 1e-4);
         }
         prop_assert!(position(&output, BoneId(3)).y.abs() < 1e-5);
     }
@@ -596,6 +618,42 @@ proptest! {
             if q.required_tags == 8 {
                 prop_assert_eq!(actual.unwrap().frame_index, q.continuing_frame.unwrap_or(3));
             }
+        }
+    }
+}
+
+#[test]
+fn iterative_solvers_converge_to_reachable_goals_from_rest() {
+    let sk = chain(&[Vec3::ZERO, Vec3::Y * 0.55, Vec3::Y * 0.4, Vec3::Y * 0.65]);
+    let cfg = ChainIkConfig {
+        joints: (0..4)
+            .map(|i| ChainIkJointConfig {
+                bone: BoneId(i),
+                weight: 1.,
+                limit: JointLimit::None,
+            })
+            .collect(),
+        extend_end_bone: None,
+        max_iterations: 64,
+        tolerance: 1e-4,
+        max_angular_delta: None,
+        init_mode: ChainIkInitMode::Deterministic,
+    };
+    for solve in [apply_fabrik, apply_ccd] {
+        for goal in [vec3(0.7, 0.8, -0.2), vec3(-0.6, 0.4, 0.8)] {
+            let mut pose = Pose::from_rest(&sk);
+            let result = solve(
+                &sk,
+                &mut pose,
+                &cfg,
+                goal,
+                &mut SolverScratch::with_capacity(4),
+            );
+            let residual = check_chain_residual(&pose, goal, result);
+            assert!(
+                result.reached && residual <= cfg.tolerance,
+                "{goal:?}: {result:?}"
+            );
         }
     }
 }

@@ -35,7 +35,7 @@ use alloc::vec;
 use core::f32::consts::PI;
 use glam::Vec3;
 
-use crate::ik::apply_end_effector_rotation;
+use crate::ik::end_effector_rotation;
 use crate::inertialize::{InertializerState, SeedPoseError};
 use crate::math::*;
 use crate::spring_damper::decay_spring_damper_exact_quat_lie;
@@ -86,9 +86,34 @@ struct Recoil {
 /// Tier 1 history of parent-frame rotation vectors and their derivatives.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(try_from = "HitReactionSnapshot"))]
 #[doc(alias = "rollback")]
 pub struct HitReactionState {
     joints: Box<[Recoil]>,
+}
+
+#[cfg(feature = "serde")]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HitReactionSnapshot {
+    joints: Box<[Recoil]>,
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<HitReactionSnapshot> for HitReactionState {
+    type Error = &'static str;
+
+    fn try_from(snapshot: HitReactionSnapshot) -> Result<Self, Self::Error> {
+        let joints = snapshot.joints;
+        if joints.len() > u16::MAX as usize
+            || joints
+                .iter()
+                .any(|j| !j.offset.is_finite() || !j.rate.is_finite())
+        {
+            return Err("invalid hit reaction history");
+        }
+        Ok(Self { joints })
+    }
 }
 
 impl HitReactionState {
@@ -116,7 +141,8 @@ impl HitReactionState {
 }
 
 /// Queue a kick without editing any local transform. The current pose supplies
-/// each parent frame. Weights clamp to `[0, 1]` and non-finite weights are zero.
+/// each parent frame. Parents must be rigid or uniformly scaled, including
+/// reflections. Weights clamp to `[0, 1]` and non-finite weights are zero.
 /// Returns `false` on incompatible buffers, invalid bone or non-finite impulse.
 pub fn apply_hit_impulse(
     skeleton: &Skeleton,
@@ -142,8 +168,7 @@ pub fn apply_hit_impulse(
             Some(p) => pose.model_lazy(skeleton, p),
             None => pose.root(),
         };
-        let frame = extract_rotation_or_identity(parent.matrix3);
-        let omega = quat_mul_vec3(frame.conjugate(), impulse.angular_velocity_ws * weight);
+        let omega = local_axial_vector(parent.matrix3, impulse.angular_velocity_ws * weight);
         let joint = &mut state.joints[bone.index()];
         let rate = joint.rate + so3_left_jacobian_inv(joint.offset, omega);
         if rate.is_finite() {
@@ -209,7 +234,9 @@ pub fn step_hit_reaction(
             continue;
         }
         if limit == 0.0 {
-            *joint = Recoil::default();
+            if dt > 0.0 {
+                *joint = Recoil::default();
+            }
             continue;
         }
         let (mut offset, mut rate) =
@@ -218,10 +245,19 @@ pub fn step_hit_reaction(
         if length > limit {
             let axis = vec3_normalize(offset);
             offset = axis * limit;
-            // Remove only outward motion so the spring can return immediately.
-            rate -= axis * vec3_dot(rate, axis).max(0.0);
+            if dt > 0.0 {
+                // The outward speed can exceed f32::MAX even for a finite rate.
+                let [axis, v] = [axis, rate].map(|v| v.to_array().map(f64::from));
+                let outward = dot_wide(v, axis).max(0.0) / dot_wide(axis, axis);
+                let bound = f64::from(f32::MAX);
+                rate = Vec3::from_array(core::array::from_fn(|i| {
+                    (v[i] - axis[i] * outward).clamp(-bound, bound) as f32
+                }));
+            }
         }
-        *joint = Recoil { offset, rate };
+        if dt > 0.0 {
+            *joint = Recoil { offset, rate };
+        }
         if offset != Vec3::ZERO {
             let bone = BoneId(i as u16);
             let q = quat_mul(quat_from_scaled_axis(offset), pose.local(bone).rotation);
@@ -235,9 +271,38 @@ pub fn step_hit_reaction(
 /// their animation sample for a full-pose handoff and are skipped during blending.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(try_from = "RagdollData"))]
 pub struct RagdollSnapshot {
     locals: Box<[Transform]>,
     mapped: Box<[bool]>,
+}
+
+#[cfg(feature = "serde")]
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RagdollData {
+    locals: Box<[Transform]>,
+    mapped: Box<[bool]>,
+}
+
+#[cfg(feature = "serde")]
+impl TryFrom<RagdollData> for RagdollSnapshot {
+    type Error = &'static str;
+
+    fn try_from(data: RagdollData) -> Result<Self, Self::Error> {
+        let RagdollData { locals, mapped } = data;
+        if locals.len() != mapped.len() || !valid_locals(&locals) {
+            return Err("invalid ragdoll snapshot");
+        }
+        Ok(Self { locals, mapped })
+    }
+}
+
+fn valid_locals(locals: &[Transform]) -> bool {
+    locals.len() <= u16::MAX as usize
+        && locals
+            .iter()
+            .all(|t| t.is_finite() && abs(quat_length_sq(t.rotation) - 1.0) <= 1e-4)
 }
 
 impl RagdollSnapshot {
@@ -267,12 +332,7 @@ pub fn capture_ragdoll_local_poses(
     subset: Option<&[BoneId]>,
     snapshot: &mut RagdollSnapshot,
 ) -> bool {
-    if !snapshot.fits(pose)
-        || pose
-            .locals()
-            .iter()
-            .any(|t| !t.is_finite() || abs(quat_length_sq(t.rotation) - 1.0) > 1e-4)
-    {
+    if !snapshot.fits(pose) || !valid_locals(pose.locals()) {
         return false;
     }
     snapshot.locals.copy_from_slice(pose.locals());
@@ -301,55 +361,46 @@ pub fn capture_ragdoll_world_poses(
     world: &[Option<Transform>],
     snapshot: &mut RagdollSnapshot,
 ) -> bool {
-    if skeleton.len() != pose.len() || !capture_ragdoll_local_poses(pose, Some(&[]), snapshot) {
+    if skeleton.len() != pose.len()
+        || !pose.root().is_finite()
+        || !capture_ragdoll_local_poses(pose, Some(&[]), snapshot)
+    {
         return false;
     }
-    let root_inverse = try_invert_mat3a(pose.root().matrix3);
+    // DFS subtrees are contiguous. Keep the outermost mapped interval even
+    // when a shorter nested interval ends before the next sibling.
+    let mut mapped_subtree_end = 0;
     for (i, body) in world.iter().take(skeleton.len()).enumerate() {
         let Some(body) = body.filter(|t| t.is_finite()) else {
             continue;
         };
         let bone = BoneId(i as u16);
-        let translation = if let Some(parent) = skeleton.parent(bone) {
-            // Cache the updated parent once for all mapped children.
-            let parent_model = pose.model_lazy(skeleton, parent);
-            let mut has_mapped_ancestor = false;
-            let mut cur = Some(parent);
-            while let Some(anc) = cur {
-                if snapshot.mapped[anc.index()] {
-                    has_mapped_ancestor = true;
-                    break;
-                }
-                cur = skeleton.parent(anc);
-            }
-            if has_mapped_ancestor {
-                None
-            } else {
-                let Some(inv) = try_invert_mat3a(parent_model.matrix3) else {
-                    continue;
-                };
-                let local =
-                    mat3a_mul_vec3(inv, body.translation - Vec3::from(parent_model.translation));
-                if !local.is_finite() {
-                    continue;
-                }
-                Some(local)
-            }
-        } else {
-            let Some(inv) = root_inverse else { continue };
-            let local = mat3a_mul_vec3(inv, body.translation - Vec3::from(pose.root().translation));
-            if !local.is_finite() {
-                continue;
-            }
-            Some(local)
+        let parent = match skeleton.parent(bone) {
+            Some(p) => pose.model_lazy(skeleton, p),
+            None => pose.root(),
         };
-        if apply_end_effector_rotation(skeleton, pose, bone, body.rotation, 1.0) {
-            if let Some(t) = translation {
-                pose.set_local_translation(skeleton, bone, t);
-            }
-            snapshot.locals[i] = pose.local(bone);
-            snapshot.mapped[i] = true;
+        let has_mapped_ancestor = i < mapped_subtree_end;
+        let mut local = pose.local(bone);
+        if !has_mapped_ancestor {
+            let Some(inv) = try_invert_mat3a(parent.matrix3) else {
+                continue;
+            };
+            local.translation =
+                mat3a_mul_vec3(inv, body.translation - Vec3::from(parent.translation));
         }
+        let Some(rotation) = end_effector_rotation(parent, local, body.rotation, 1.0) else {
+            continue;
+        };
+        local.rotation = rotation;
+        if has_mapped_ancestor {
+            // Only strict ancestors have been refreshed since the first mapping.
+            pose.set_local_in_dirty_subtree(bone, local);
+        } else {
+            pose.set_local(skeleton, bone, local);
+        }
+        snapshot.locals[i] = local;
+        snapshot.mapped[i] = true;
+        mapped_subtree_end = mapped_subtree_end.max(skeleton.subtree_end(bone));
     }
     true
 }
@@ -406,6 +457,176 @@ mod tests {
     use crate::ik::tests::{chain, near, rig};
     use crate::inertialize::TransitionMode;
     use glam::{Affine3A, Quat};
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn snapshot_conversion_rejects_invalid_buffers_and_nonfinite_history() {
+        let data = |local| RagdollData {
+            locals: Box::new([local]),
+            mapped: Box::new([false]),
+        };
+        for local in [
+            Transform::from_rotation(Quat::from_array([0.; 4])),
+            Transform::from_rotation(Quat::IDENTITY * 1.1),
+            Transform::from_translation(Vec3::NAN),
+            Transform::from_scale(Vec3::INFINITY),
+        ] {
+            assert!(RagdollSnapshot::try_from(data(local)).is_err());
+        }
+        let mut mismatch = data(Transform::IDENTITY);
+        mismatch.mapped = Box::new([]);
+        assert!(RagdollSnapshot::try_from(mismatch).is_err());
+        for (offset, rate) in [(Vec3::NAN, Vec3::ZERO), (Vec3::ZERO, Vec3::NAN)] {
+            let snapshot = HitReactionSnapshot {
+                joints: Box::new([Recoil { offset, rate }]),
+            };
+            assert!(HitReactionState::try_from(snapshot).is_err());
+        }
+        for n in [u16::MAX as usize, u16::MAX as usize + 1] {
+            let ragdoll = RagdollData {
+                locals: vec![Transform::IDENTITY; n].into_boxed_slice(),
+                mapped: vec![false; n].into_boxed_slice(),
+            };
+            let hits = HitReactionSnapshot {
+                joints: vec![Recoil::default(); n].into_boxed_slice(),
+            };
+            assert_eq!(
+                RagdollSnapshot::try_from(ragdoll).is_ok(),
+                n == u16::MAX as usize
+            );
+            assert_eq!(
+                HitReactionState::try_from(hits).is_ok(),
+                n == u16::MAX as usize
+            );
+        }
+    }
+
+    #[test]
+    fn zero_time_clamps_display_only() {
+        let rig = chain(Vec3::X);
+        let mut pose = Pose::from_rest(&rig);
+        let mut state = HitReactionState::new(&rig);
+        state.joints[0] = Recoil {
+            offset: Vec3::Z * 0.4,
+            rate: Vec3::new(-0., 1., 3.),
+        };
+        let bits = |r: &Recoil| [r.offset, r.rate].map(|v| v.to_array().map(f32::to_bits));
+        let saved = state.clone();
+        for limit in [0.0, 0.1, 0.4] {
+            pose.reset_to_rest(&rig, Affine3A::IDENTITY).unwrap();
+            let config = HitReactionConfig {
+                max_angle: Radians(limit),
+                ..Default::default()
+            };
+            assert!(step_hit_reaction(&rig, &mut pose, &config, &mut state, 0.0));
+            assert!(
+                state
+                    .joints
+                    .iter()
+                    .map(bits)
+                    .eq(saved.joints.iter().map(bits))
+            );
+            assert_eq!(
+                pose.local(BoneId(0)).rotation,
+                quat_normalize(quat_from_scaled_axis(Vec3::Z * limit))
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_world_root_leaves_previous_capture_and_pose_untouched() {
+        let rig = chain(Vec3::Y);
+        let mut pose = Pose::from_rest(&rig);
+        let mut snapshot = RagdollSnapshot::new(&rig);
+        let world = [Some(Transform::from_translation(Vec3::X))];
+        assert!(capture_ragdoll_world_poses(
+            &rig,
+            &mut pose,
+            &world,
+            &mut snapshot
+        ));
+        let saved = snapshot.clone();
+        for root in [
+            Affine3A::from_translation(Vec3::NAN),
+            Affine3A::from_scale(Vec3::NAN),
+        ] {
+            pose.reset_to_rest(&rig, root).unwrap();
+            assert!(!capture_ragdoll_world_poses(
+                &rig,
+                &mut pose,
+                &world,
+                &mut snapshot
+            ));
+            assert_eq!(snapshot, saved);
+            assert_eq!(
+                pose.root().to_cols_array().map(f32::to_bits),
+                root.to_cols_array().map(f32::to_bits)
+            );
+            assert_eq!(pose.locals(), rig.rest_locals());
+            assert!(!pose.has_dirty_locals());
+            assert!(pose.is_model_dirty(BoneId(0)));
+        }
+    }
+
+    #[test]
+    fn world_capture_skips_a_finite_local_that_overflows_fk() {
+        let rig = chain(Vec3::Y);
+        let mut pose = Pose::from_rest(&rig);
+        let parent = Affine3A::from_scale_rotation_translation(
+            Vec3::splat(2.),
+            quat_from_axis_angle(Vec3::Z, PI / 8.),
+            Vec3::ZERO,
+        );
+        pose.set_root(parent);
+        let body = Transform::new(
+            Vec3::new(3.2e38, 3.2e38, 0.),
+            quat_from_axis_angle(Vec3::X, 1.),
+            Vec3::ONE,
+        );
+        let local = mat3a_mul_vec3(try_invert_mat3a(parent.matrix3).unwrap(), body.translation);
+        assert!(local.is_finite());
+        assert!(!(parent * Transform::from_translation(local).to_affine3a()).is_finite());
+        for i in [0, 1] {
+            let mut snapshot = RagdollSnapshot::new(&rig);
+            let mut world = [None; 2];
+            world[i] = Some(body);
+            assert!(capture_ragdoll_world_poses(
+                &rig,
+                &mut pose,
+                &world,
+                &mut snapshot
+            ));
+            assert_eq!(snapshot, RagdollSnapshot::new(&rig));
+            assert_eq!(pose.locals(), rig.rest_locals());
+            assert!(!pose.has_dirty_locals());
+            assert!(pose.model_lazy(&rig, BoneId(i as u16)).is_finite());
+        }
+    }
+
+    #[test]
+    fn nested_mappings_keep_siblings_in_the_outer_interval() {
+        let rig = rig(&[
+            (None, Vec3::ZERO),
+            (Some(0), Vec3::Y),
+            (Some(0), Vec3::X),
+            (None, Vec3::ZERO),
+        ]);
+        let mut pose = Pose::from_rest(&rig);
+        let mut snapshot = RagdollSnapshot::new(&rig);
+        let world = [Some(Transform::from_translation(Vec3::Z)); 4];
+        assert!(capture_ragdoll_world_poses(
+            &rig,
+            &mut pose,
+            &world,
+            &mut snapshot
+        ));
+        assert_eq!(pose.local(BoneId(2)).translation, Vec3::X);
+        assert_eq!(pose.local(BoneId(3)).translation, Vec3::Z);
+        assert_eq!(
+            Vec3::from(pose.model_lazy(&rig, BoneId(2)).translation),
+            Vec3::X + Vec3::Z
+        );
+    }
 
     #[test]
     fn impulse_visits_only_ancestors_and_descendants_at_configured_depths() {

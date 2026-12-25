@@ -2,30 +2,30 @@
 #![forbid(unsafe_code)]
 
 use afterpose::angular_limit::{
-    AngularVelocityConfig, AngularVelocityState, step_angular_velocity_limit,
+    step_angular_velocity_limit, AngularVelocityConfig, AngularVelocityState,
 };
 use afterpose::foot_ik::{
-    FootPlantingConfig, FootPlantingState, LegConfig, apply_foot_planting_pelvis,
-    probe_foot_planting, solve_foot_planting_legs,
+    apply_foot_planting_pelvis, probe_foot_planting, solve_foot_planting_legs, FootPlantingConfig,
+    FootPlantingState, LegConfig,
 };
 use afterpose::hit_reaction::{
-    HitImpulse, HitReactionConfig, HitReactionState, RagdollSnapshot, apply_hit_impulse,
-    blend_ragdoll_to_pose, capture_ragdoll_world_poses, step_hit_reaction,
+    apply_hit_impulse, blend_ragdoll_to_pose, capture_ragdoll_world_poses, step_hit_reaction,
+    HitImpulse, HitReactionConfig, HitReactionState, RagdollSnapshot,
 };
 use afterpose::ik::{
-    ChainIkConfig, ChainIkInitMode, ChainIkJointConfig, LookAtConfig, LookAtState,
-    SoftenCurve, TwoBoneIkParams, apply_ccd, apply_fabrik, apply_look_at, apply_two_bone_ik,
+    apply_ccd, apply_fabrik, apply_look_at, apply_two_bone_ik, ChainIkConfig, ChainIkInitMode,
+    ChainIkJointConfig, LookAtConfig, LookAtState, SoftenCurve, TwoBoneIkParams,
 };
 use afterpose::inertialize::{InertializerConfig, InertializerState, TransitionMode};
 use afterpose::math::quat_length_sq;
 use afterpose::spring_bone::{
-    ExternalForceInput, SpringChainConfig, SpringNodeConfig, SpringRigBuilder, SpringRigState,
-    step_spring_bones,
+    step_spring_bones, ExternalForceInput, SpringChainConfig, SpringNodeConfig, SpringRigBuilder,
+    SpringRigState,
 };
 use afterpose::warping::{
-    MotionWarpConfig, MotionWarpTarget, MotionWarpWindow, OrientationWarpConfig,
-    OrientationWarpInput, StrideWarpConfig, StrideWarpInput, solve_orientation_warp,
-    solve_stride_warp, warp_root_transform,
+    solve_orientation_warp, solve_stride_warp, warp_root_transform, MotionWarpConfig,
+    MotionWarpTarget, MotionWarpWindow, OrientationWarpConfig, OrientationWarpInput,
+    StrideWarpConfig, StrideWarpInput,
 };
 use afterpose::{
     BoneAxis, BoneId, CoordSystem, JointLimit, NoopDebugSink, Pose, Radians, RaycastFn, RaycastHit,
@@ -73,28 +73,76 @@ fuzz_target!(|data: &[u8]| {
 
     let mut b = SkeletonBuilder::new(CoordSystem::RH_Y_UP);
     let root = b.add_bone(None, Transform::IDENTITY);
-    let pelvis = b.add_bone(Some(root), Transform::from_translation(Vec3::new(0.0, 0.96, 0.0)));
-    let l_hip = b.add_bone(Some(pelvis), Transform::from_translation(Vec3::new(-0.12, 0.0, 0.0)));
-    let l_knee = b.add_bone(Some(l_hip), Transform::from_translation(Vec3::new(0.0, -0.44, -0.04)));
-    let l_ankle = b.add_bone(Some(l_knee), Transform::from_translation(Vec3::new(0.0, -0.44, 0.04)));
-    let r_hip = b.add_bone(Some(pelvis), Transform::from_translation(Vec3::new(0.12, 0.0, 0.0)));
-    let r_knee = b.add_bone(Some(r_hip), Transform::from_translation(Vec3::new(0.0, -0.44, -0.04)));
-    let r_ankle = b.add_bone(Some(r_knee), Transform::from_translation(Vec3::new(0.0, -0.44, 0.04)));
-    let spine = b.add_bone(Some(pelvis), Transform::from_translation(Vec3::new(0.0, 0.25, 0.0)));
-    let head = b.add_bone(Some(spine), Transform::from_translation(Vec3::new(0.0, 0.35, 0.0)));
-    let hair = b.add_bone(Some(head), Transform::from_translation(Vec3::new(0.0, -0.15, 0.08)));
+    let pelvis = b.add_bone(
+        Some(root),
+        Transform::from_translation(Vec3::new(0.0, 0.96, 0.0)),
+    );
+    let l_hip = b.add_bone(
+        Some(pelvis),
+        Transform::from_translation(Vec3::new(-0.12, 0.0, 0.0)),
+    );
+    let l_knee = b.add_bone(
+        Some(l_hip),
+        Transform::from_translation(Vec3::new(0.0, -0.44, -0.04)),
+    );
+    let l_ankle = b.add_bone(
+        Some(l_knee),
+        Transform::from_translation(Vec3::new(0.0, -0.44, 0.04)),
+    );
+    let r_hip = b.add_bone(
+        Some(pelvis),
+        Transform::from_translation(Vec3::new(0.12, 0.0, 0.0)),
+    );
+    let r_knee = b.add_bone(
+        Some(r_hip),
+        Transform::from_translation(Vec3::new(0.0, -0.44, -0.04)),
+    );
+    let r_ankle = b.add_bone(
+        Some(r_knee),
+        Transform::from_translation(Vec3::new(0.0, -0.44, 0.04)),
+    );
+    let spine = b.add_bone(
+        Some(pelvis),
+        Transform::from_translation(Vec3::new(0.0, 0.25, 0.0)),
+    );
+    let head = b.add_bone(
+        Some(spine),
+        Transform::from_translation(Vec3::new(0.0, 0.35, 0.0)),
+    );
+    let hair = b.add_bone(
+        Some(head),
+        Transform::from_translation(Vec3::new(0.0, -0.15, 0.08)),
+    );
     let (rig, remap) = b.build().expect("valid rig");
     let m = |idx: u16| remap.old_to_new[idx as usize];
     let (pelvis, l_hip, l_knee, l_ankle, r_hip, r_knee, r_ankle, spine, head, hair) = (
-        m(pelvis), m(l_hip), m(l_knee), m(l_ankle), m(r_hip), m(r_knee), m(r_ankle), m(spine),
-        m(head), m(hair),
+        m(pelvis),
+        m(l_hip),
+        m(l_knee),
+        m(l_ankle),
+        m(r_hip),
+        m(r_knee),
+        m(r_ankle),
+        m(spine),
+        m(head),
+        m(hair),
     );
 
     let foot_cfg = FootPlantingConfig {
         pelvis,
         legs: [
-            LegConfig { hip: l_hip, knee: l_knee, ankle: l_ankle, ..Default::default() },
-            LegConfig { hip: r_hip, knee: r_knee, ankle: r_ankle, ..Default::default() },
+            LegConfig {
+                hip: l_hip,
+                knee: l_knee,
+                ankle: l_ankle,
+                ..Default::default()
+            },
+            LegConfig {
+                hip: r_hip,
+                knee: r_knee,
+                ankle: r_ankle,
+                ..Default::default()
+            },
         ],
         ..Default::default()
     };
@@ -115,7 +163,10 @@ fuzz_target!(|data: &[u8]| {
         joints: Box::new([
             ChainIkJointConfig {
                 bone: l_hip,
-                limit: JointLimit::Cone { max_angle: Radians::from_degrees(80.0), local_frame: Quat::IDENTITY },
+                limit: JointLimit::Cone {
+                    max_angle: Radians::from_degrees(80.0),
+                    local_frame: Quat::IDENTITY,
+                },
                 weight: 1.0,
             },
             ChainIkJointConfig {
@@ -127,7 +178,11 @@ fuzz_target!(|data: &[u8]| {
                 },
                 weight: 1.0,
             },
-            ChainIkJointConfig { bone: l_ankle, limit: JointLimit::None, weight: 1.0 },
+            ChainIkJointConfig {
+                bone: l_ankle,
+                limit: JointLimit::None,
+                weight: 1.0,
+            },
         ]),
         extend_end_bone: None,
         max_iterations: 4,
@@ -200,7 +255,10 @@ fuzz_target!(|data: &[u8]| {
                     &MotionWarpConfig {
                         window: MotionWarpWindow::default(),
                         authored_end: Transform::from_translation(v0),
-                        target: MotionWarpTarget { position_ws: v1, yaw: Radians::from_radians(dt) },
+                        target: MotionWarpTarget {
+                            position_ws: v1,
+                            yaw: Radians::from_radians(dt),
+                        },
                     },
                     dt,
                     Transform::IDENTITY,
@@ -275,6 +333,8 @@ fuzz_target!(|data: &[u8]| {
                 let q = cur.quat();
                 let bodies = [None, Some(Transform::new(v0, q, Vec3::ONE))];
                 let _ = capture_ragdoll_world_poses(&rig, &mut pose, &bodies, &mut snapshot);
+                // Reset to rest before blending so blend interpolates between distinct poses.
+                let _ = pose.reset_to_rest(&rig, Affine3A::IDENTITY);
                 let _ = blend_ragdoll_to_pose(&rig, &mut pose, &snapshot, dt);
             }
             7 => {
@@ -300,21 +360,27 @@ fuzz_target!(|data: &[u8]| {
             }
         }
 
-        // Core safety invariant: every pose local stays finite with unit rotation after any step.
+        // Check raw solver output locals BEFORE finalize_rotations masks defects.
+        for local in pose.locals() {
+            assert!(
+                local.is_finite(),
+                "non-finite raw local transform after fuzz op {op}"
+            );
+            assert!(
+                (quat_length_sq(local.rotation) - 1.0).abs() < 1e-2,
+                "non-unit raw local rotation after fuzz op {op}"
+            );
+        }
         pose.finalize_rotations(&rig);
         pose.refresh_all(&rig);
         pose.write_skin_matrices(&rig, &inv_bind, &mut skin)
             .expect("skin write");
-        for local in pose.locals() {
-            assert!(local.is_finite(), "non-finite local transform after fuzz op {op}");
-            assert!(
-                (quat_length_sq(local.rotation) - 1.0).abs() < 1e-2,
-                "non-unit local rotation after fuzz op {op}"
-            );
-        }
         for m in &skin {
             for f in m.to_cols_array() {
-                assert!(f.is_finite(), "non-finite skinning matrix after fuzz op {op}");
+                assert!(
+                    f.is_finite(),
+                    "non-finite skinning matrix after fuzz op {op}"
+                );
             }
         }
     }

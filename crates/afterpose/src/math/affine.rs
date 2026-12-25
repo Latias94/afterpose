@@ -174,15 +174,16 @@ pub(super) fn cross_wide([x, y, z]: [f64; 3], [u, v, w]: [f64; 3]) -> [f64; 3] {
     [y * w - z * v, z * u - x * w, x * v - y * u]
 }
 
+pub(crate) fn dot_wide([x, y, z]: [f64; 3], [u, v, w]: [f64; 3]) -> f64 {
+    x * u + y * v + z * w
+}
+
 #[cold]
 fn invert_wide(a: Vec3, b: Vec3, c: Vec3) -> Option<Mat3A> {
-    fn dot([x, y, z]: [f64; 3], [u, v, w]: [f64; 3]) -> f64 {
-        x * u + y * v + z * w
-    }
     let [a, b, c] = [a, b, c].map(|v| v.to_array().map(f64::from));
     let rows = [cross_wide(b, c), cross_wide(c, a), cross_wide(a, b)];
-    let det = dot(a, rows[0]);
-    let norms = [dot(a, a), dot(b, b), dot(c, c)];
+    let det = dot_wide(a, rows[0]);
+    let norms = [dot_wide(a, a), dot_wide(b, b), dot_wide(c, c)];
     let min = f64::from(f32::MIN_POSITIVE);
     if norms.iter().any(|&n| n < min * min) {
         return None;
@@ -207,7 +208,7 @@ fn invert_wide(a: Vec3, b: Vec3, c: Vec3) -> Option<Mat3A> {
     for ([x, y, z], rhs) in [(matrix, inverse), (inverse, matrix)] {
         for (j, col) in rhs.into_iter().enumerate() {
             for i in 0..3 {
-                let error = dot([x[i], y[i], z[i]], col) - f64::from(i == j);
+                let error = dot_wide([x[i], y[i], z[i]], col) - f64::from(i == j);
                 if !error.is_finite() || error.abs() > 1e-3 {
                     return None;
                 }
@@ -244,21 +245,38 @@ pub fn try_invert_affine(a: Affine3A) -> Option<Affine3A> {
 /// third column therefore leaves the first two axes unchanged.
 #[inline]
 pub fn extract_rotation_or_identity(m: Mat3A) -> Quat {
+    rotation_and_reflection(m).0
+}
+
+/// Pull back a world rotation axis or angular velocity through a rigid or
+/// uniformly scaled frame. For an improper frame Q the inverse on axial
+/// vectors is det(Q) Q^T. Extraction assigns the reflection to local X.
+pub(crate) fn local_axial_vector(m: Mat3A, world: Vec3) -> Vec3 {
+    let (frame, reflected) = rotation_and_reflection(m);
+    let v = super::quat::quat_mul_vec3(frame.conjugate(), world);
+    if reflected {
+        Vec3::new(v.x, -v.y, -v.z)
+    } else {
+        v
+    }
+}
+
+#[inline]
+fn rotation_and_reflection(m: Mat3A) -> (Quat, bool) {
     let mut c0 = vec3_normalize_or_zero(Vec3::from(m.x_axis));
     let c1 = vec3_normalize_or_zero(Vec3::from(m.y_axis));
     let mut c2 = vec3_normalize_or_zero(Vec3::from(m.z_axis));
     if vec3_length_sq(c0) <= EPS_SQ || vec3_length_sq(c1) <= EPS_SQ {
-        return Quat::IDENTITY;
+        return (Quat::IDENTITY, false);
     }
     // Re-orthonormalize via deterministic Gram-Schmidt.
     let c1_orth = match vec3_normalize_checked(c1 - c0 * vec3_dot(c1, c0)) {
         Some(v) => v,
-        None => return Quat::IDENTITY,
+        None => return (Quat::IDENTITY, false),
     };
     let expected_c2 = vec3_cross(c0, c1_orth);
-    if vec3_length_sq(c2) <= EPS_SQ {
-        c2 = expected_c2;
-    } else if vec3_dot(c2, expected_c2) < 0.0 {
+    let reflected = vec3_length_sq(c2) > EPS_SQ && vec3_dot(c2, expected_c2) < 0.0;
+    if reflected {
         // Reflection detected: negate c0 so basis is right-handed proper rotation.
         c0 = -c0;
         c2 = vec3_cross(c0, c1_orth);
@@ -291,7 +309,7 @@ pub fn extract_rotation_or_identity(m: Mat3A) -> Quat {
         let s = sqrt((1.0 + m22) - m00 - m11) * 2.0;
         Quat::from_xyzw((m02 + m20) / s, (m12 + m21) / s, 0.25 * s, (m10 - m01) / s)
     };
-    quat_normalize(q)
+    (quat_normalize(q), reflected)
 }
 
 #[cfg(test)]
