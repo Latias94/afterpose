@@ -99,6 +99,7 @@ impl Studio {
                 Key::Num5,
                 Key::Num6,
                 Key::Num7,
+                Key::Num8,
             ]) {
                 if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key)) {
                     self.select(Scene::new(kind));
@@ -370,6 +371,11 @@ impl Studio {
             Kind::Look => [(AMBER, "Target"), (MINT, "Gaze"), (CYAN, "Limits")],
             Kind::Hair => [(AMBER, "Wind"), (CYAN, "Capsule"), (MINT, "Side locks")],
             Kind::Motion => [(CYAN, "Prediction"), (AMBER, "Facing"), (MINT, "Horizon")],
+            Kind::Retarget => [
+                (C::from_rgb(251, 133, 117), "Source"),
+                (AMBER, "IK goals"),
+                (MINT, "Contact"),
+            ],
             Kind::Imported => [(CYAN, "Joints"), (TEXT, "Bones"), (MUTED, "Rest pose")],
         };
         if self.layers.debug && rect.width() > 320. {
@@ -522,6 +528,13 @@ fn controls(ui: &mut Ui, demo: &mut Demo) -> bool {
             });
             dirty |= ui.checkbox(&mut h.mirror, "Mirror (-1, 1, 1)").changed();
         }
+        Demo::Retarget(r) => {
+            dirty |= ui.checkbox(&mut r.ik, "Limb IK correction").changed();
+            dirty |= ui
+                .add(Slider::new(&mut r.reach, 0.0..=1.).text("Reach"))
+                .changed();
+            ui.colored_label(CYAN, "Target    1.33× hips    1.50× arms");
+        }
         Demo::Motion(m) => {
             dirty |= ui
                 .add(
@@ -583,14 +596,19 @@ mod tests {
     use super::*;
     use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, pos2};
 
-    fn frame(ctx: &egui::Context, studio: &mut Studio, events: Vec<Event>) {
+    fn frame(ctx: &egui::Context, studio: &mut Studio, events: Vec<Event>) -> Pos2 {
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440., 900.))),
             events,
             ..Default::default()
         };
-        ctx.run_ui(input, |ui| studio.show(ui))
-            .drop_without_applying_deltas();
+        let output = ctx.run_ui(input, |ui| studio.show(ui));
+        let step = output.shapes.iter().find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text() == "Step" => Some(t.pos + vec2(5., 5.)),
+            _ => None,
+        });
+        output.drop_without_applying_deltas();
+        step.expect("visible Step button")
     }
     fn key(k: Key) -> Event {
         Event::Key {
@@ -658,12 +676,13 @@ mod tests {
         studio.advance(1. / 60.);
         frame(&ctx, &mut studio, vec![]);
         assert!((studio.panel_width - 310.).abs() < 1.);
-        frame(&ctx, &mut studio, vec![key(Key::Num4), key(Key::Space)]);
+        frame(&ctx, &mut studio, vec![key(Key::Num8)]);
+        assert_eq!(studio.scene.kind, Kind::Retarget);
+        let step = frame(&ctx, &mut studio, vec![key(Key::Num4), key(Key::Space)]);
         assert_eq!(studio.scene.kind, Kind::Feet);
         assert!(!studio.playing);
         studio.tick(0.04);
         assert_eq!(studio.scene.time, 0.);
-        let step = pos2(155., 419.);
         frame(
             &ctx,
             &mut studio,

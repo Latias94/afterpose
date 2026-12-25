@@ -1,3 +1,4 @@
+mod retarget;
 use crate::{
     renderer::{AMBER, CORAL, CYAN, Geometry, MINT, VIOLET},
     rig::{COORD, Rig},
@@ -13,6 +14,7 @@ use afterpose::{
 };
 use afterpose_motion_matching as mm;
 use glam::{Affine3A, Quat, Vec3, vec3};
+use retarget::Retarget;
 use std::f32::consts::{PI, TAU};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -24,10 +26,11 @@ pub enum Kind {
     Look,
     Hair,
     Motion,
+    Retarget,
     Imported,
 }
 impl Kind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Cut,
         Self::Arm,
         Self::Chain,
@@ -35,6 +38,7 @@ impl Kind {
         Self::Look,
         Self::Hair,
         Self::Motion,
+        Self::Retarget,
     ];
     pub fn slug(self) -> &'static str {
         [
@@ -45,6 +49,7 @@ impl Kind {
             "look-at",
             "spring-bone",
             "motion-matching",
+            "retarget",
             "imported",
         ][self as usize]
     }
@@ -57,6 +62,7 @@ impl Kind {
             "Look-At Anti-Flip",
             "Spring Bone Physics",
             "Motion Matching",
+            "Retargeting",
             "Imported skeleton",
         ][self as usize]
     }
@@ -69,6 +75,7 @@ impl Kind {
             "Track a target through the rear meridian.",
             "Test hair dynamics against body capsules.",
             "Match a gait to a predicted trajectory.",
+            "Transfer a stride and reach to a taller rig.",
             "Inspect the rest pose and local joint axes.",
         ][self as usize]
     }
@@ -98,13 +105,24 @@ pub enum Demo {
     Look(Look),
     Hair(Box<Hair>),
     Motion(Box<Motion>),
+    Retarget(Box<Retarget>),
     #[cfg(not(target_arch = "wasm32"))]
     Imported,
+}
+impl Demo {
+    fn comparison(&mut self) -> Option<&mut Rig> {
+        match self {
+            Self::Cut(c) => Some(&mut c.raw),
+            Self::Retarget(r) => Some(&mut r.source),
+            _ => None,
+        }
+    }
 }
 impl Scene {
     pub fn new(kind: Kind) -> Self {
         let mut rig = match kind {
             Kind::Chain => Rig::mechanism(false),
+            Kind::Retarget => Retarget::target(),
             _ => Rig::humanoid(
                 matches!(kind, Kind::Cut | Kind::Feet | Kind::Motion),
                 kind == Kind::Hair,
@@ -141,6 +159,7 @@ impl Scene {
             }),
             Kind::Hair => Demo::Hair(Box::new(Hair::new(&rig))),
             Kind::Motion => Demo::Motion(Box::new(Motion::new(&mut rig))),
+            Kind::Retarget => Demo::Retarget(Box::new(Retarget::new())),
             Kind::Imported => unreachable!("use imported"),
         };
         Self {
@@ -187,11 +206,20 @@ impl Scene {
             Demo::Look(l) => l.step(rig, g, t, dt),
             Demo::Hair(h) => h.step(rig, g, env, t, dt),
             Demo::Motion(m) => m.step(rig, g, t, dt),
+            Demo::Retarget(r) => r.step(rig, g, t),
             #[cfg(not(target_arch = "wasm32"))]
             Demo::Imported => unreachable!(),
         };
     }
-    /// Joint positions in normalized device coordinates, including the raw comparison.
+    /// Center of the ground shadows and horizontal separation from the center.
+    pub fn ground_shadows(&self) -> glam::Vec4 {
+        match self.kind {
+            Kind::Cut => self.focus.extend(Cut::OFFSET),
+            Kind::Retarget => Vec3::ZERO.extend(retarget::OFFSET.x),
+            _ => self.focus.extend(0.),
+        }
+    }
+    /// Joint positions in normalized device coordinates, including both comparison rigs.
     pub fn project_joints(&mut self, vp: glam::Mat4, mut visit: impl FnMut(Vec3)) {
         let mut project = |r: &mut Rig| {
             r.pose.refresh_all(&r.skeleton);
@@ -201,22 +229,24 @@ impl Scene {
             }
         };
         project(&mut self.rig);
-        if let Demo::Cut(c) = &mut self.demo {
-            project(&mut c.raw);
+        if let Some(source) = self.demo.comparison() {
+            project(source);
         }
     }
     pub fn can_shade(&self, limit: u64) -> bool {
-        let mut joints = self.rig.skeleton.len();
-        if let Demo::Cut(c) = &self.demo {
-            joints += c.raw.skeleton.len();
-        }
+        let joints = self.rig.skeleton.len()
+            + match &self.demo {
+                Demo::Cut(c) => c.raw.skeleton.len(),
+                Demo::Retarget(r) => r.source.skeleton.len(),
+                _ => 0,
+            };
         Geometry::shading_fits(joints, &self.debug, &self.environment, limit)
     }
     pub fn draw(&mut self, out: &mut Geometry, layers: &Layers, limit: u64) {
         let shaded = layers.bones && self.can_shade(limit);
         out.skeleton(&mut self.rig, false, shaded, layers.axes);
-        if let Demo::Cut(c) = &mut self.demo {
-            out.skeleton(&mut c.raw, true, shaded, layers.axes);
+        if let Some(source) = self.demo.comparison() {
+            out.skeleton(source, true, shaded, layers.axes);
         }
         if layers.debug {
             out.append(&self.debug);
@@ -1406,7 +1436,8 @@ mod tests {
     }
 
     #[test]
-    fn seven_scenes_stay_finite() {
+    fn eight_scenes_stay_finite() {
+        assert_eq!(Kind::ALL.len(), 8);
         for kind in Kind::ALL {
             let mut scene = Scene::new(kind);
             for tick in 0..120 {

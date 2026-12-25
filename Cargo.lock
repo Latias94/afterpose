@@ -95,6 +95,7 @@ dependencies = [
  "afterpose",
  "afterpose-motion-matching",
  "afterpose-rapier3d",
+ "allocation-counter",
  "bytemuck",
  "criterion",
  "glam 0.34.4",
@@ -134,6 +135,12 @@ checksum = "e5a7d05ea6aea7e9e64d25b9156ba2fee3fdd659e34e41063cd2fc7cd020d7f4"
 dependencies = [
  "cc",
 ]
+
+[[package]]
+name = "allocation-counter"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "beb9e990c0a33699f1984d85a6abead615ccc72dd8130bf3e15dcabe2ca149c9"
 
 [[package]]
 name = "allocator-api2"
