@@ -289,9 +289,12 @@ pub fn capture_ragdoll_local_poses(
 
 /// Overlay world bone frames on a fresh animation pose and capture the result.
 /// `world` is indexed by DFS bone ID. Use `None` for a missing body or omit a
-/// trailing range. Invalid frames and singular parents are skipped. Roots also
-/// receive translation relative to [`Pose::root`]. Child lengths and all scales
-/// remain authored. Returns `false` if the base pose or buffer sizes are invalid.
+/// trailing range. Invalid frames and singular parents are skipped. Top-level
+/// mapped ragdoll roots (either skeleton roots or mapped bodies with no mapped
+/// ancestor, such as a pelvis under an unmapped root bone) also receive
+/// translation relative to their parent frame. Child lengths under mapped
+/// ancestors and all scales remain authored. Returns `false` if the base pose
+/// or buffer sizes are invalid.
 pub fn capture_ragdoll_world_poses(
     skeleton: &Skeleton,
     pose: &mut Pose,
@@ -309,8 +312,29 @@ pub fn capture_ragdoll_world_poses(
         let bone = BoneId(i as u16);
         let translation = if let Some(parent) = skeleton.parent(bone) {
             // Cache the updated parent once for all mapped children.
-            pose.model_lazy(skeleton, parent);
-            None
+            let parent_model = pose.model_lazy(skeleton, parent);
+            let mut has_mapped_ancestor = false;
+            let mut cur = Some(parent);
+            while let Some(anc) = cur {
+                if snapshot.mapped[anc.index()] {
+                    has_mapped_ancestor = true;
+                    break;
+                }
+                cur = skeleton.parent(anc);
+            }
+            if has_mapped_ancestor {
+                None
+            } else {
+                let Some(inv) = try_invert_mat3a(parent_model.matrix3) else {
+                    continue;
+                };
+                let local =
+                    mat3a_mul_vec3(inv, body.translation - Vec3::from(parent_model.translation));
+                if !local.is_finite() {
+                    continue;
+                }
+                Some(local)
+            }
         } else {
             let Some(inv) = root_inverse else { continue };
             let local = mat3a_mul_vec3(inv, body.translation - Vec3::from(pose.root().translation));
@@ -524,6 +548,35 @@ mod tests {
             &mut snapshot
         ));
         assert_eq!(&*snapshot.mapped, &[false; 3]);
+    }
+
+    #[test]
+    fn world_capture_translates_mapped_pelvis_under_unmapped_root() {
+        let rig = chain(Vec3::Y);
+        let mut pose = Pose::from_rest(&rig);
+        let mut snapshot = RagdollSnapshot::new(&rig);
+        let fallen_pelvis = Transform::new(
+            Vec3::new(2.5, 0.3, -1.2),
+            quat_from_axis_angle(Vec3::X, 1.1),
+            Vec3::ONE,
+        );
+        let chest = Transform::from_rotation(quat_from_axis_angle(Vec3::Y, -0.5));
+        assert!(capture_ragdoll_world_poses(
+            &rig,
+            &mut pose,
+            &[None, Some(fallen_pelvis), Some(chest)],
+            &mut snapshot
+        ));
+        let pelvis_world = pose.model_lazy(&rig, BoneId(1));
+        near(pelvis_world.translation.into(), fallen_pelvis.translation);
+        assert!(
+            quat_angle_between(
+                extract_rotation_or_identity(pelvis_world.matrix3),
+                fallen_pelvis.rotation
+            ) < EPS
+        );
+        // Mapped child under mapped pelvis preserves its authored segment length.
+        assert_eq!(pose.local(BoneId(2)).translation, Vec3::Y);
     }
 
     #[test]

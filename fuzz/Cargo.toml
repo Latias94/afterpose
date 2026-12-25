@@ -1,0 +1,23 @@
+[package]
+name = "afterpose-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+glam = { version = "0.34", default-features = false, features = ["nostd-libm"] }
+afterpose = { path = "../crates/afterpose", default-features = false, features = ["deterministic"] }
+
+[[bin]]
+name = "stateful_pipeline"
+path = "fuzz_targets/stateful_pipeline.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+members = ["."]
