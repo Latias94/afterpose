@@ -1340,4 +1340,106 @@ fn audit_counterexamples_vrm_lookat_rangemap_twisted_head_and_spring_guards() {
             Err(BridgeError::InvalidScene(_))
         ));
     }
+
+    // 4. Real VRM 1.0 JSON import of `VRMC_springBone_extended_collider` plane:
+    //    omitted `normal` defaults to glTF `+Z` (WGPU `-Z` after ConvertSpace), while explicit
+    //    `normal: [0, 1, 0]` stays `+Y`!
+    {
+        let json = r#"{
+            "asset": { "version": "2.0" },
+            "scene": 0,
+            "scenes": [{ "nodes": [0] }],
+            "nodes": [
+                { "name": "root", "children": [1] },
+                { "name": "hair_0", "translation": [0.0, 1.0, 0.0], "children": [2] },
+                { "name": "hair_1", "translation": [0.0, -0.2, 0.0] }
+            ],
+            "extensionsUsed": ["VRMC_springBone", "VRMC_springBone_extended_collider"],
+            "extensions": {
+                "VRMC_springBone": {
+                    "specVersion": "1.0",
+                    "colliders": [
+                        {
+                            "node": 0,
+                            "shape": { "sphere": { "offset": [0, 0, 0], "radius": 0.01 } },
+                            "extensions": {
+                                "VRMC_springBone_extended_collider": {
+                                    "specVersion": "1.0",
+                                    "shape": { "plane": { "offset": [0.0, 0.0, 0.0] } }
+                                }
+                            }
+                        },
+                        {
+                            "node": 0,
+                            "shape": { "sphere": { "offset": [0, 0, 0], "radius": 0.01 } },
+                            "extensions": {
+                                "VRMC_springBone_extended_collider": {
+                                    "specVersion": "1.0",
+                                    "shape": { "plane": { "offset": [0.0, 0.0, 0.0], "normal": [0.0, 1.0, 0.0] } }
+                                }
+                            }
+                        }
+                    ],
+                    "colliderGroups": [{ "colliders": [0, 1] }],
+                    "springs": [{
+                        "joints": [{ "node": 1 }, { "node": 2 }],
+                        "colliderGroups": [0]
+                    }]
+                }
+            }
+        }"#;
+        let report_gltf = Importer::default()
+            .with_mode(ImportMode::Strict)
+            .read_bytes("ext_plane_default.vrm", json.as_bytes())
+            .expect("import gltf extended plane");
+        let asset_gltf = extract_from_report(&report_gltf, &ExtractConfig::default()).unwrap();
+        let rig_gltf = asset_gltf.spring_rig.as_ref().unwrap();
+        assert_eq!(rig_gltf.colliders().len(), 2);
+        match rig_gltf.colliders()[0].shape {
+            ColliderShape::HalfSpacePlane { normal, .. } => {
+                assert!(
+                    vec3_length(normal - Vec3::Z) < 1e-5,
+                    "omitted plane normal in glTF must default to +Z, got {normal:?}"
+                );
+            }
+            other => panic!("expected HalfSpacePlane, got {other:?}"),
+        }
+        match rig_gltf.colliders()[1].shape {
+            ColliderShape::HalfSpacePlane { normal, .. } => {
+                assert!(
+                    vec3_length(normal - Vec3::Y) < 1e-5,
+                    "explicit plane normal [0,1,0] must stay +Y, got {normal:?}"
+                );
+            }
+            other => panic!("expected HalfSpacePlane, got {other:?}"),
+        }
+
+        // And after conditioning to SceneSpace::WGPU (+Y up, -Z front), glTF +Z flips to WGPU -Z
+        // while +Y remains +Y!
+        let report_wgpu = Importer::default()
+            .with_mode(ImportMode::Strict)
+            .with_postprocess(conditioning_pipeline(&ConditioningConfig::default()))
+            .read_bytes("ext_plane_wgpu.vrm", json.as_bytes())
+            .expect("import wgpu extended plane");
+        let asset_wgpu = extract_from_report(&report_wgpu, &ExtractConfig::default()).unwrap();
+        let rig_wgpu = asset_wgpu.spring_rig.as_ref().unwrap();
+        match rig_wgpu.colliders()[0].shape {
+            ColliderShape::HalfSpacePlane { normal, .. } => {
+                assert!(
+                    vec3_length(normal - Vec3::NEG_Z) < 1e-5,
+                    "omitted plane normal in WGPU must be -Z, got {normal:?}"
+                );
+            }
+            other => panic!("expected HalfSpacePlane, got {other:?}"),
+        }
+        match rig_wgpu.colliders()[1].shape {
+            ColliderShape::HalfSpacePlane { normal, .. } => {
+                assert!(
+                    vec3_length(normal - Vec3::Y) < 1e-5,
+                    "explicit plane normal [0,1,0] in WGPU must stay +Y, got {normal:?}"
+                );
+            }
+            other => panic!("expected HalfSpacePlane, got {other:?}"),
+        }
+    }
 }

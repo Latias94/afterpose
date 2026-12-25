@@ -22,10 +22,10 @@ rustdoc-args = ["--cfg", "docsrs"]
 [dependencies]
 afterpose = { version = "0.2.0", path = "../afterpose", default-features = false, features = ["std"] }
 glam = { version = "0.34", default-features = false, features = ["std"] }
-baozi = { version = "0.3", default-features = false, features = ["format-gltf", "format-vrm", "postprocess"] }
+baozi = { version = "0.3.1", default-features = false, features = ["format-gltf", "format-vrm", "postprocess"] }
 
 [dev-dependencies]
-baozi = { version = "0.3", default-features = false, features = ["format-gltf", "format-vrm", "postprocess", "eval"] }
+baozi = { version = "0.3.1", default-features = false, features = ["format-gltf", "format-vrm", "postprocess", "eval"] }
 
 [lints.rust]
 unsafe_code = "forbid"
