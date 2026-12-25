@@ -1,6 +1,6 @@
 [package]
 name = "afterpose-baozi"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.97"
@@ -20,7 +20,7 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
-afterpose = { version = "0.2.0", path = "../afterpose", default-features = false, features = ["std"] }
+afterpose = { version = "0.3.0", path = "../afterpose", default-features = false, features = ["std"] }
 glam = { version = "0.34", default-features = false, features = ["std"] }
 baozi = { version = "0.3.1", default-features = false, features = ["format-gltf", "format-vrm", "postprocess"] }
 

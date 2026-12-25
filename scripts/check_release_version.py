@@ -11,6 +11,8 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 PUBLISH = ("afterpose", "afterpose-motion-matching", "afterpose-rapier3d")
+STANDALONE_PUBLISH = ("afterpose-baozi",)
+ALL_PUBLISH = PUBLISH + STANDALONE_PUBLISH
 LICENSES = ("LICENSE-MIT", "LICENSE-APACHE")
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
 
@@ -51,9 +53,10 @@ def validate(text: str, packages: list[dict], tag: str | None) -> str:
         raise ValueError(f"Expected tag v{version}, got {tag!r}")
 
     public = {p["name"]: p for p in packages if p["publish"] != []}
-    if set(public) != set(PUBLISH):
-        raise ValueError(f"Publishable crates {sorted(public)} differ from release plan {PUBLISH}")
-    for index, name in enumerate(PUBLISH):
+    expected_publish = ALL_PUBLISH if any(name in public for name in STANDALONE_PUBLISH) else PUBLISH
+    if set(public) != set(expected_publish):
+        raise ValueError(f"Publishable crates {sorted(public)} differ from release plan {expected_publish}")
+    for index, name in enumerate(expected_publish):
         package = public[name]
         if package["publish"] is not None and "crates-io" not in package["publish"]:
             raise ValueError(f"{name} must allow publication to crates-io")
@@ -67,8 +70,8 @@ def validate(text: str, packages: list[dict], tag: str | None) -> str:
         for dep in package["dependencies"]:
             if dep["name"] not in public:
                 continue
-            if dep.get("kind") in (None, "normal", "build") and dep["name"] not in PUBLISH[:index]:
-                raise ValueError(f"Publish order requires {dep['name']} before {name}: {PUBLISH}")
+            if dep.get("kind") in (None, "normal", "build") and dep["name"] not in expected_publish[:index]:
+                raise ValueError(f"Publish order requires {dep['name']} before {name}: {expected_publish}")
             # Cargo normalizes a bare version to a caret requirement.
             if dep["req"] not in (f"^{version}", f"={version}"):
                 raise ValueError(f"{name} must depend on {dep['name']} {version}, got {dep['req']}")
@@ -78,7 +81,9 @@ def validate(text: str, packages: list[dict], tag: str | None) -> str:
 def validate_licenses(root: Path, packages: list[dict]) -> None:
     expected = {name: (root / name).read_bytes() for name in LICENSES}
     by_name = {p["name"]: p for p in packages}
-    for name in PUBLISH:
+    for name in by_name:
+        if name not in ALL_PUBLISH:
+            continue
         crate_dir = Path(by_name[name]["manifest_path"]).parent
         for license_name, content in expected.items():
             target = crate_dir / license_name
@@ -173,6 +178,21 @@ def main() -> int:
         )
         manifest = (ROOT / "Cargo.toml").read_text(encoding="utf-8")
         packages = json.loads(metadata)["packages"]
+        for standalone in STANDALONE_PUBLISH:
+            sub_meta = subprocess.check_output(
+                [
+                    "cargo",
+                    "metadata",
+                    "--locked",
+                    "--no-deps",
+                    "--format-version",
+                    "1",
+                    "--manifest-path",
+                    str(ROOT / "crates" / standalone / "Cargo.toml"),
+                ],
+                cwd=ROOT,
+            )
+            packages.extend(json.loads(sub_meta)["packages"])
         version = validate(manifest, packages, args.tag)
         validate_licenses(ROOT, packages)
         print(version)
