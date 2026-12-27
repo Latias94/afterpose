@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
-PUBLISH = ("afterpose", "afterpose-motion-matching", "afterpose-rapier3d")
+PUBLISH = ("afterpose", "afterpose-motion-matching", "afterpose-rapier3d", "afterpose-baryx")
 STANDALONE_PUBLISH = ("afterpose-baozi",)
 ALL_PUBLISH = PUBLISH + STANDALONE_PUBLISH
 LICENSES = ("LICENSE-MIT", "LICENSE-APACHE")

@@ -117,9 +117,17 @@ impl ExtractedSkeleton {
     }
 }
 
-/// Extracts a unified [`afterpose::Skeleton`] over [`Scene::nodes_preorder`], covering all
-/// skinned joints, VRM humanoid bones, SpringBone chains (including materialized 7 cm `_vrm_tail`
-/// leaf nodes), collider nodes, constraint sources/destinations, and `center` nodes in one pass.
+/// Extracts a unified [`afterpose::Skeleton`] over all reachable scene nodes in
+/// [`Scene::nodes_preorder`] order, covering skinned joints, VRM humanoid bones, SpringBone chains
+/// (including materialized 7 cm `_vrm_tail` leaf nodes), collider nodes, constraint
+/// sources/destinations, and `center` nodes in one pass.
+///
+/// # Indexing contract
+///
+/// Bone indices (`BoneId(0..len)`) always match the whole-scene DFS pre-order used by
+/// `prepose-baozi::extract_skeleton` 1:1 — never a single `baozi::Skin` joint subset. Host
+/// engines pairing `prepose` and `afterpose` must keep this whole-scene index space and map
+/// per-skin render palettes via [`ExtractedSkeleton::bone_of`] / `Pose::write_skin_matrices_mapped`.
 pub fn extract_skeleton(
     scene: &Scene,
     config: &SkeletonConfig,

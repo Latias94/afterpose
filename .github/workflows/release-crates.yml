@@ -9,7 +9,7 @@ on:
         required: false
         type: string
       dry_run:
-        description: Package and verify all three crates without publishing
+        description: Package and verify all publishable crates without publishing
         type: boolean
         default: true
 
@@ -86,7 +86,7 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo nextest run --locked --profile ci --workspace --all-features
       - run: RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps --all-features
-      - run: cargo package --locked --registry crates-io -p afterpose -p afterpose-motion-matching -p afterpose-rapier3d
+      - run: cargo package --locked --registry crates-io -p afterpose -p afterpose-motion-matching -p afterpose-rapier3d -p afterpose-baryx
       - name: Verify and package standalone afterpose-baozi bridge crate
         run: |
           cargo clippy --locked --manifest-path crates/afterpose-baozi/Cargo.toml --all-targets -- -D warnings
@@ -134,7 +134,7 @@ jobs:
         run: |
           set -euo pipefail
           version=${TAG#v}
-          crates=(afterpose afterpose-motion-matching afterpose-rapier3d afterpose-baozi)
+          crates=(afterpose afterpose-motion-matching afterpose-rapier3d afterpose-baryx afterpose-baozi)
           : > "$RUNNER_TEMP/missing-crates"
           request=(curl -sSL --retry 4 --retry-all-errors --max-time 30
             -A "afterpose-release (https://github.com/$GITHUB_REPOSITORY)")

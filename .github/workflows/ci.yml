@@ -64,7 +64,7 @@ jobs:
                   website=true; rust=true; wasm=true ;;
                 scripts/build_wasm_sandbox.py) website=true; wasm=true ;;
                 *.md|docs/*|LICENSE-*|.github/dependabot.yml) ;;
-                crates/afterpose-tests/*|crates/afterpose-rapier3d/*|crates/afterpose-baozi/*) rust=true ;;
+                crates/afterpose-tests/*|crates/afterpose-rapier3d/*|crates/afterpose-baryx/*|crates/afterpose-baozi/*) rust=true ;;
                 *) rust=true; wasm=true ;;
               esac
             done < "$RUNNER_TEMP/paths"
@@ -114,8 +114,9 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps --all-features
       - run: RUSTDOCFLAGS="-D warnings" cargo doc --locked -p afterpose -p afterpose-motion-matching --no-default-features --features deterministic,serde --no-deps
+      - run: RUSTDOCFLAGS="-D warnings" cargo doc --locked -p afterpose-baryx --no-default-features --features deterministic,f64-world,articulation,ragdoll --no-deps
       - run: cargo test --locked --doc --workspace --all-features
-      - run: cargo package --locked --registry crates-io -p afterpose -p afterpose-motion-matching -p afterpose-rapier3d
+      - run: cargo package --locked --registry crates-io -p afterpose -p afterpose-motion-matching -p afterpose-rapier3d -p afterpose-baryx
       - name: Verify afterpose-baozi bridge crate
         run: |
           cargo clippy --locked --manifest-path crates/afterpose-baozi/Cargo.toml --all-targets -- -D warnings
@@ -142,6 +143,13 @@ jobs:
           cargo check --locked -p afterpose --lib --features std,serde,bytemuck,mint
           cargo check --locked -p afterpose-motion-matching --lib --no-default-features --features deterministic,serde
           cargo check --locked -p afterpose-motion-matching --lib --features std,serde
+      - uses: ./.github/actions/install-rust
+        with:
+          toolchain: '1.88.0'
+          cache: 'false'
+      - run: |
+          cargo check --locked -p afterpose-baryx --lib --no-default-features --features deterministic,f64-world,articulation,ragdoll
+          cargo check --locked -p afterpose-baryx --lib --all-features
       - uses: ./.github/actions/install-rust
         with:
           toolchain: '1.89.0'
@@ -177,8 +185,10 @@ jobs:
       - run: |
           cargo check --locked -p afterpose --no-default-features --features deterministic
           cargo check --locked -p afterpose-motion-matching --no-default-features --features deterministic
+          cargo check --locked -p afterpose-baryx --no-default-features --features deterministic,f64-world,articulation,ragdoll
           cargo check --locked -p afterpose --target wasm32-unknown-unknown --no-default-features --features deterministic,serde,bytemuck,mint
           cargo check --locked -p afterpose-motion-matching --target wasm32-unknown-unknown --no-default-features --features deterministic,serde
+          cargo check --locked -p afterpose-baryx --target wasm32-unknown-unknown --no-default-features --features deterministic,f64-world,articulation,ragdoll
           RUSTFLAGS="-C target-feature=+simd128" cargo check --locked -p afterpose --target wasm32-unknown-unknown --no-default-features --features deterministic
           RUSTFLAGS="-C target-feature=+simd128" cargo check --locked -p afterpose-motion-matching --target wasm32-unknown-unknown --no-default-features --features deterministic
           cargo check --locked -p afterpose-sandbox --lib --target wasm32-unknown-unknown

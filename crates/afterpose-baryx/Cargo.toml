@@ -1,0 +1,39 @@
+[package]
+name = "afterpose-baryx"
+description = "Thin Baryx 3D SpatialQuery and optional ragdoll adapter for afterpose Foot-Planting, environment probing, and deterministic rollback."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version = "1.88"
+authors.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/afterpose-baryx"
+readme = "../../README.md"
+keywords = ["baryx", "physics", "ik", "animation", "gamedev"]
+categories = ["game-development", "mathematics", "no-std"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = ["std"]
+std = ["afterpose/std", "glam/std", "baryx-3d/std", "baryx-ragdoll?/std"]
+libm = ["afterpose/libm"]
+deterministic = ["libm", "afterpose/deterministic"]
+f64-world = ["baryx-3d/f64-world", "baryx-ragdoll?/f64-world"]
+articulation = ["baryx-3d/articulation", "baryx-ragdoll?/articulation"]
+ragdoll = ["dep:baryx-ragdoll"]
+
+[dependencies]
+afterpose.workspace = true
+glam.workspace = true
+baryx-3d.workspace = true
+baryx-ragdoll = { workspace = true, optional = true }
+
+[dev-dependencies]
+allocation-counter = "0.8"
+
+[lints]
+workspace = true

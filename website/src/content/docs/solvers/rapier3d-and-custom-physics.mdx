@@ -30,6 +30,31 @@ The adapter preserves the caller's filters. Exclude the character and unwanted s
 
 Use `afterpose_rapier3d::carrier_id_for_body(handle)` to associate a moving body with a foot lock. `afterpose_rapier3d::body_handle_from_carrier_id(id)` recovers the handle. Look it up in the current body set before use because a decoded handle can be stale.
 
+## Borrow a Baryx 3D query view
+
+For deterministic `#![no_std]` physics and large-world `f64` coordinates, use [`afterpose-baryx`](https://docs.rs/afterpose-baryx) over a synchronized `baryx_3d::QueryView3d` (`step()` or `sync_queries()`):
+
+```rust
+use afterpose::SpatialQuery;
+use afterpose_baryx::BaryxSpatialQuery;
+use baryx_3d::{BodyDesc3d, Shape3d, ShapeDesc3d, Sphere3d, Vec3 as BVec3, World3d};
+use glam::Vec3;
+
+let mut world = World3d::new();
+let body = world.create_body(BodyDesc3d::static_at(BVec3::ZERO)).unwrap();
+world
+    .attach_shape(body, ShapeDesc3d::new(Shape3d::Sphere(Sphere3d::try_new(1.0).unwrap())))
+    .unwrap();
+let view = world.sync_queries().unwrap();
+let query = BaryxSpatialQuery::new(view);
+let hit = query.cast_ray(Vec3::Y * 2.0, Vec3::NEG_Y, 2.0).unwrap();
+assert!((hit.distance - 1.0).abs() < 1e-5);
+```
+
+- `BaryxSpatialQuery::new(view)` defaults to `solid_query_filter()` (trigger sensors excluded). Exclude a character controller body and up to four ragdoll hitboxes via `.exclude_body(id)` and `.exclude_bodies(&[...])`.
+- Inside-solid ray starts (`started_inside`) recover the outward surface point and normal through `World3dCore::project_point`. Sphere sweeps map all five `ShapeCastStatus` states, skipping `Separating` overhead contacts so real floors beneath remain visible and returning `SphereCastResult::Unsupported` on unconfirmed `IterationCap` bounds.
+- Enable `f64-world` for `BaryxSpatialQueryF64::new(view).with_origin(sector_origin)` so casts and carrier transforms rebase in `f64` before narrowing to `f32`. Enable `articulation` to opt into `ArticulationTree` link hits via `.with_articulations(true)`, and `ragdoll` for zero-alloc `baryx-ragdoll` pose capture helpers.
+
 ## Adapt a host physics world
 
 Implement `afterpose::SpatialQuery` on a read-only view of the current tick. For an engine with different axes or units, convert the entire query and every result consistently.

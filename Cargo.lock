@@ -35,7 +35,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "afterpose"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "bytemuck",
  "glam 0.34.4",
@@ -44,8 +44,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "afterpose-baryx"
+version = "0.4.0"
+dependencies = [
+ "afterpose",
+ "allocation-counter",
+ "baryx-3d",
+ "baryx-ragdoll",
+ "glam 0.34.4",
+]
+
+[[package]]
 name = "afterpose-motion-matching"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "afterpose",
  "glam 0.34.4",
@@ -55,7 +66,7 @@ dependencies = [
 
 [[package]]
 name = "afterpose-rapier3d"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "afterpose",
  "glam 0.34.4",
@@ -64,7 +75,7 @@ dependencies = [
 
 [[package]]
 name = "afterpose-sandbox"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "afterpose",
  "afterpose-motion-matching",
@@ -90,7 +101,7 @@ dependencies = [
 
 [[package]]
 name = "afterpose-tests"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "afterpose",
  "afterpose-motion-matching",
@@ -287,6 +298,57 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
+name = "baryx-3d"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fdd307f276159456ec5c8efb88ad9a99bf7b4f728e06cc1814fac5d30b71affd"
+dependencies = [
+ "baryx-core",
+ "baryx-foundation",
+ "baryx-geom3d",
+]
+
+[[package]]
+name = "baryx-core"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc040b426e4561a02cf508c7db442b56bbaa27a495aef541acfe487e4ddd2758"
+dependencies = [
+ "baryx-foundation",
+]
+
+[[package]]
+name = "baryx-foundation"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c354ac80a77cfe7381bfeccdf375cf0e6c22aaa3f1bcf05680c23885946522d"
+dependencies = [
+ "blake3",
+ "verim",
+]
+
+[[package]]
+name = "baryx-geom3d"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a11675c4bf23da0cb459847d9ac35fcbeaf82594751c4d6ce4ba705b8ae9281"
+dependencies = [
+ "baryx-foundation",
+]
+
+[[package]]
+name = "baryx-ragdoll"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "579047e587854767fd2ecaed4247bef287c9eca601b83fa87435cb2397257594"
+dependencies = [
+ "baryx-3d",
+ "baryx-core",
+ "baryx-foundation",
+ "baryx-geom3d",
+]
+
+[[package]]
 name = "base64"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -337,6 +399,19 @@ name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
+
+[[package]]
+name = "blake3"
+version = "1.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "68fe79e887dd9b3d00ffb29973ff39df3d99b81e6fefbde49636989bd56264d6"
+dependencies = [
+ "arrayvec",
+ "cc",
+ "cfg-if",
+ "constant_time_eq",
+ "cpufeatures",
+]
 
 [[package]]
 name = "block2"
@@ -586,6 +661,15 @@ checksum = "a06aeb73f470f66dcdbf7223caeebb85984942f22f1adb2a088cf9668146bbbc"
 dependencies = [
  "cfg-if",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "constant_time_eq"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
+dependencies = [
+ "rustversion",
 ]
 
 [[package]]
@@ -3230,6 +3314,12 @@ dependencies = [
  "hashbrown 0.17.2",
  "vello_common",
 ]
+
+[[package]]
+name = "verim"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d6b74baed21761f604b546ed33dedc82c6923d9417fc9d6181dc03390c458e8"
 
 [[package]]
 name = "version_check"

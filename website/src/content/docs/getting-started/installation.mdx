@@ -11,14 +11,17 @@ In `Cargo.toml`, use the same `glam` minor version as the library so vectors and
 
 ```toml
 [dependencies]
-afterpose = "0.3"
+afterpose = "0.4"
 glam = "0.34"
 
 # Optional pose search
-afterpose-motion-matching = "0.3"
+afterpose-motion-matching = "0.4"
 
-# Optional physics integration
-afterpose-rapier3d = "0.3"
+# Optional physics integration (Baryx 3D or Rapier 3D)
+afterpose-baryx = "0.4"
+baryx-3d = "0.5"
+
+afterpose-rapier3d = "0.4"
 rapier3d = { version = "0.36", default-features = false, features = ["dim3", "f32", "std"] }
 ```
 
@@ -30,6 +33,7 @@ For a source checkout, use Cargo path dependencies pointing at the corresponding
 | --- | --- | --- |
 | `afterpose` | 1.85 | `std` or `no_std` + `alloc` |
 | `afterpose-motion-matching` | 1.85 | `std` or `no_std` + `alloc` |
+| `afterpose-baryx` | 1.88 | `std` or `no_std` + `alloc` |
 | `afterpose-rapier3d` | 1.89 | `std` |
 | `afterpose-tests` | 1.89 | Integration tests |
 | `afterpose-sandbox` | 1.95 | Native and WebAssembly |
@@ -40,8 +44,8 @@ Use this dependency set in place of the first one. Supply an allocator in the fi
 
 ```toml
 [dependencies]
-afterpose = { version = "0.3", default-features = false, features = ["deterministic", "serde"] }
-afterpose-motion-matching = { version = "0.3", default-features = false, features = ["deterministic"] }
+afterpose = { version = "0.4", default-features = false, features = ["deterministic", "serde"] }
+afterpose-motion-matching = { version = "0.4", default-features = false, features = ["deterministic"] }
 glam = { version = "0.34", default-features = false }
 ```
 

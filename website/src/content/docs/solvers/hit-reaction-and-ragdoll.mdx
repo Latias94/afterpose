@@ -26,7 +26,7 @@ For rollback, save `HitReactionState` with the tick and restore it with `copy_fr
 
 Reserve a `RagdollSnapshot` with `RagdollSnapshot::new(&skeleton)`. Keep `Pose::root` fixed through capture and recovery so the pelvis can carry the fall's displacement relative to that frame.
 
-- **World frames.** Remove body-to-bone offsets and pass `capture_ragdoll_world_poses` a fresh animation pose and DFS-ordered bone frames. Use `None` for missing bodies. The function updates the pose and snapshot. Only mapped bones without a mapped ancestor take translation, preserving child lengths.
+- **World frames.** Remove body-to-bone offsets and pass `capture_ragdoll_world_poses` a fresh animation pose and DFS-ordered bone frames. Use `None` for missing bodies. The function updates the pose and snapshot. Only mapped bones without a mapped ancestor take translation, preserving child lengths. When using `baryx-ragdoll`, `afterpose-baryx`'s optional `ragdoll` feature provides `capture_ragdoll_instance` and `capture_articulated_ragdoll` (with `f64-world` origin subtraction) directly into `RagdollSnapshot`.
 - **Parent-relative locals.** Use `capture_ragdoll_local_poses` if the host already converted the pose. Pass a bone subset for a partial blend or `None` for all bones.
 
 ## Return to animation

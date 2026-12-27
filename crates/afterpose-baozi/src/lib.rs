@@ -11,6 +11,16 @@
 //! - [`ExtractedLookAt`] distinguishing [`baozi::scene::vrm::VrmLookAtKind::Bone`] angular
 //!   [`afterpose::ik::LookAtConfig`] from [`baozi::scene::vrm::VrmLookAtKind::Expression`] weight
 //!   curves.
+//!
+//! # Whole-scene DFS bone-indexing contract
+//!
+//! [`extract_skeleton`] (matching `prepose-baozi::extract_skeleton` 1:1) strictly indexes every
+//! reachable scene node in [`baozi::Scene::nodes_preorder`] order (`0..N`, `parent < child`),
+//! covering skinned joints, VRM humanoid bones, SpringBone chains, colliders, constraint nodes,
+//! and `center` nodes in one shared index space. Host engines must **not** rebuild a separate
+//! skin-local skeleton from a single `baozi::Skin` subset when pairing `prepose` and `afterpose`;
+//! remap skin palettes through [`ExtractedSkeleton::bone_of`] / [`ExtractedSkeleton::node_of`]
+//! instead.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]

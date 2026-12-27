@@ -5,6 +5,22 @@ and [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-27
+
+### Added
+
+- Added `afterpose-baryx` (`#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`, MSRV `1.88`), a `SpatialQuery` and optional `baryx-ragdoll` adapter for `baryx-3d` `0.5` featuring zero-allocation linear ray and sphere queries, solid-only defaults (`solid_query_filter`) with up to five excluded bodies (`exclude_body` and `exclude_bodies`), inside-solid ray surface normal and witness recovery via `World3dCore::project_point`, five-state `ShapeCastStatus` mapping (skipping `Separating` contacts so floors underneath remain visible and returning `SphereCastResult::Unsupported` on unconfirmed `IterationCap` bounds), generation-validated `CarrierId` tracking (`carrier_id_for_body` / `body_id_from_carrier_id`), double-precision `f64-world` origin rebasing (`BaryxSpatialQueryF64`), opt-in `articulation` queries (`with_articulations`), and zero-allocation `ragdoll` capture helpers (`capture_ragdoll_instance`, `capture_articulated_ragdoll`).
+
+### Changed
+
+- Upgraded `afterpose-baozi` to `baozi` `0.4` (breaking public dependency bump; keeps MSRV `1.97` and `glam` `0.34`) and documented the whole-scene `baozi::Scene::nodes_preorder()` DFS bone-indexing contract shared with `prepose-baozi`.
+
+### Fixed
+
+- Refactored `afterpose::spring_bone` constraint projection to solve length-sphere, `JointLimit`, and collider constraints jointly in a single deterministic zero-allocation step while updating child world pivots serially top-down (`parent -> child`), preventing tight colliders from pushing rods outside angular limits or sweeping child segments into obstacles using stale parent frames.
+- Deducted unavoidable positive pivot penetration before resolving rod-vs-collider contacts so shallowly embedded pivots avoid lever amplification, and aligned `JointLimit::locks_direction` for `EllipticalCone` with symmetric absolute-angle clamping.
+- Preserved child bone `max_angular_speed` caps on the first substep after seeding and across `compensate_rollback_shift` without introducing rollback position discontinuities.
+
 ## [0.3.0] - 2026-12-25
 
 ### Added
