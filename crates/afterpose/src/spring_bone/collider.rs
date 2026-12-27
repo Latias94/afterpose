@@ -530,6 +530,7 @@ fn convex_rod(
     r1: f32,
     collider: &ResolvedCollider,
     fallback: Vec3,
+    deduct_pivot_overlap: bool,
 ) -> Vec3 {
     let u = tail - parent;
     if !u.is_finite() || vec3_length_sq(u) <= EPS_SQ {
@@ -578,7 +579,17 @@ fn convex_rod(
         }
     }
     let t = (lo + hi) * 0.5;
-    let depth = -gap(t);
+    let raw_depth = -gap(t);
+    let depth = if deduct_pivot_overlap {
+        let pivot_depth = (-gap(0.0)).max(0.0);
+        let excess = raw_depth - pivot_depth;
+        if excess <= EPS {
+            return tail;
+        }
+        excess
+    } else {
+        raw_depth
+    };
     if depth <= 0.0 {
         return tail;
     }
@@ -607,6 +618,40 @@ pub fn resolve_rod_vs_collider(
     collider: &ResolvedCollider,
     fallback_dir: Vec3,
 ) -> Vec3 {
+    resolve_rod_inner(
+        parent,
+        tail,
+        radius0,
+        radius1,
+        collider,
+        fallback_dir,
+        false,
+    )
+}
+
+/// Like [`resolve_rod_vs_collider`], but deducts unavoidable overlap at the pinned pivot (`t = 0`)
+/// so rods rooted inside a collider still resolve deeper avoidable midspan penetrations without
+/// introducing phantom impulses once the rod exits monotonically.
+pub(super) fn resolve_rod_vs_collider_avoidable(
+    parent: Vec3,
+    tail: Vec3,
+    radius0: f32,
+    radius1: f32,
+    collider: &ResolvedCollider,
+    fallback_dir: Vec3,
+) -> Vec3 {
+    resolve_rod_inner(parent, tail, radius0, radius1, collider, fallback_dir, true)
+}
+
+fn resolve_rod_inner(
+    parent: Vec3,
+    tail: Vec3,
+    radius0: f32,
+    radius1: f32,
+    collider: &ResolvedCollider,
+    fallback_dir: Vec3,
+    deduct_pivot_overlap: bool,
+) -> Vec3 {
     if !tail.is_finite() {
         return if parent.is_finite() {
             parent
@@ -619,7 +664,15 @@ pub fn resolve_rod_vs_collider(
     }
     let (a, b, r) = match collider.shape {
         ColliderShape::TaperedCapsule { .. } | ColliderShape::Obb { .. } => {
-            return convex_rod(parent, tail, radius0, radius1, collider, fallback_dir);
+            return convex_rod(
+                parent,
+                tail,
+                radius0,
+                radius1,
+                collider,
+                fallback_dir,
+                deduct_pivot_overlap,
+            );
         }
         ColliderShape::Sphere {
             offset,
@@ -642,6 +695,15 @@ pub fn resolve_rod_vs_collider(
         return tail;
     }
     let dr = radius1 - radius0;
+    let pivot_depth = {
+        let q0 = closest(parent, a, b);
+        let sq0 = vec3_length_sq(parent - q0);
+        if sq0.is_finite() {
+            (radius0.max(0.0) + r - sqrt(sq0)).max(0.0)
+        } else {
+            0.0
+        }
+    };
     let mut best = (f32::INFINITY, 0.0, parent, a);
     let mut consider = |t: f32| {
         let t = clamp(t, 0.0, 1.0);
@@ -693,11 +755,20 @@ pub fn resolve_rod_vs_collider(
     if gap >= 0.0 {
         return tail;
     }
+    let depth = if deduct_pivot_overlap {
+        let excess = -gap - pivot_depth;
+        if excess <= EPS {
+            return tail;
+        }
+        excess
+    } else {
+        -gap
+    };
     let fallback = vec3_normalize_or(
         vec3_cross(u, v),
         perpendicular(vec3_normalize(u), fallback_dir),
     );
-    let out = tail - vec3_normalize_or(p - q, fallback) * (gap / lambda.max(0.1));
+    let out = tail + vec3_normalize_or(p - q, fallback) * (depth / lambda.max(0.1));
     if out.is_finite() { out } else { tail }
 }
 

@@ -680,12 +680,30 @@ fn extended_colliders_inside_sphere_capsule_and_plane_match_baozi_eval() {
         );
 
         // Cross-check against baozi::eval::VrmSpringBoneSolver oracle!
-        // On high-acceleration impact frames, PBD projects collider before bone-length lock
-        // while baozi-eval solves the exact sphere-collider intersection after length lock
-        // (up to ~6 mm transient on step 1 under 12 G lateral acceleration), then both converge
-        // to the same sub-millimeter equilibrium.
-        let tol = if step < 10 { 8e-3 } else { 1e-3 };
+        // Under 12 G lateral acceleration, afterpose projects onto the exact `length-sphere ∩
+        // collider` boundary (e.g. x = 0.08000, y = 0.81670 on the inside capsule), whereas
+        // baozi-eval's single-pass VRM 1.0 radial length-lock shrinks ~1.03 mm inward of the wall
+        // (and up to ~6 mm during step 1 impact). Verify afterpose hits the exact analytical
+        // inside-capsule equilibrium once settled, and stays within 1.5 mm of baozi-eval.
+        if step >= 15 {
+            let exact_capsule_tip = Vec3::new(
+                0.08,
+                1.0 - afterpose::math::sqrt(0.20_f32 * 0.20 - 0.08 * 0.08),
+                0.0,
+            );
+            assert!(
+                vec3_length(p1 - exact_capsule_tip) < 1e-4,
+                "step {step}: afterpose drifted from exact analytical capsule boundary: p1={p1:?} vs {exact_capsule_tip:?}"
+            );
+        }
         for (idx, (ap, bn)) in [(p0, t0), (p1, t1), (p2, t2)].into_iter().enumerate() {
+            let tol = if step < 10 {
+                8e-3
+            } else if idx == 1 {
+                1.5e-3
+            } else {
+                1e-3
+            };
             let bp = bpose.worlds()[bn].transform_point3(BVec3::ZERO);
             let err = world_pos_err_m(ap, bp);
             assert!(

@@ -672,6 +672,71 @@ fn host_gather_skin_rebase_and_external_contacts_allocate_nothing() {
 }
 
 #[test]
+fn spring_joint_limit_collider_projection_allocates_nothing() {
+    use afterpose::spring_bone::{ExternalSpringCollider, SpringChainConfig, SpringNodeConfig};
+    use afterpose::{BoneId, SkeletonBuilder, Transform};
+
+    let mut sb = SkeletonBuilder::new(CoordSystem::RH_Y_UP);
+    sb.add_bone(None, Transform::IDENTITY);
+    let step = afterpose::math::vec3_normalize(Vec3::new(-0.29, -0.94, 0.13)) * 0.355;
+    for i in 0..6usize {
+        let offset = if i == 0 {
+            Vec3::new(-0.31, 2.97, 0.25)
+        } else {
+            step
+        };
+        sb.add_bone(Some(i as u16), Transform::from_translation(offset));
+    }
+    let sk = sb.build().unwrap().0;
+    let mut rb = SpringRigBuilder::new(&sk);
+    rb.substep.max_angular_speed = None;
+    let nodes: Vec<_> = (0..6usize)
+        .map(|i| {
+            let mut n = SpringNodeConfig::new(BoneId((i + 1) as u16), i.checked_sub(1), step);
+            n.hit_radius = 0.285;
+            n.gravity_accel = 9.81;
+            n.limit = JointLimit::Cone {
+                max_angle: Radians(core::f32::consts::FRAC_PI_2),
+                local_frame: Quat::IDENTITY,
+            };
+            n
+        })
+        .collect();
+    rb.add_chain(SpringChainConfig::new(nodes));
+    let cfg = rb.build().unwrap();
+    let mut state = SpringRigState::new(&cfg);
+    let mut pose = Pose::from_rest(&sk);
+    let torso = [ExternalSpringCollider {
+        shape: ColliderShape::Sphere {
+            offset: Vec3::ZERO,
+            radius: 0.36,
+            inside: false,
+        },
+        world_transform: Affine3A::from_translation(Vec3::new(-0.045, 2.56, 0.07)),
+    }];
+    let forces = ExternalForceInput {
+        constant_wind: Vec3::new(-18.0, 0.0, 10.0),
+        external_colliders: &torso,
+        ..Default::default()
+    };
+    let dt = cfg.substep().fixed_dt;
+    assert_zero_allocs("spring joint limit + collider projection", || {
+        for _ in 0..8 {
+            pose.reset_from_fn(Affine3A::IDENTITY, |b| sk.rest_local(b));
+            step_spring_bones(
+                &sk,
+                &mut pose,
+                &cfg,
+                &mut state,
+                &forces,
+                dt,
+                &mut NoopDebugSink,
+            );
+        }
+    });
+}
+
+#[test]
 fn primitive_sweeps_allocate_nothing_across_the_contact_boundary() {
     for (shape, height) in [
         (ColliderBuilder::capsule_y(1., 0.5), 1.5f32),
