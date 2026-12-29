@@ -2310,10 +2310,10 @@ fn project(
     // Identify which nodes actually feed a real child bone so leaf segments skip
     // rebuilding solved matrices inside `project()`.
     for node in &chain.nodes {
-        if node.bone.is_some()
-            && let Some(p) = node.parent_node
-        {
-            segments[p].has_real_child = true;
+        if node.bone.is_some() {
+            if let Some(p) = node.parent_node {
+                segments[p].has_real_child = true;
+            }
         }
     }
 
