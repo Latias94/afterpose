@@ -55,8 +55,8 @@
 //!     dual-ray probing.
 //! - **Moving platforms & rollback**: Dynamic and kinematic bodies encode their generational
 //!   [`BodyId`] in [`CarrierId`] (matching [`BodyId::raw`]). Static bodies return `None`
-//!   (world-anchored). Stale or destroyed body generations return `None` from
-//!   [`SpatialQuery::carrier_transform`]. Because Baryx queries are bit-exact deterministic
+//!   (world-anchored). Disabled, parked, quarantined, stale, or destroyed bodies return `None`
+//!   from [`SpatialQuery::carrier_transform`]. Because Baryx queries are bit-exact deterministic
 //!   across SIMD backends and CoW snapshots preserve body generations, rollback replay works
 //!   natively.
 //! - **Large worlds (`f64-world` feature)**: Construct [`BaryxSpatialQueryF64`] with
@@ -284,7 +284,7 @@ impl<'a, P: WorldPos3> BaryxSpatialQuery<'a, P> {
 
     #[inline]
     fn carrier_for_body(&self, body: BodyId) -> Option<CarrierId> {
-        if body.is_null() {
+        if body.is_null() || !self.view.is_body_enabled(body)? {
             return None;
         }
         match self.view.body_type(body)? {
@@ -603,7 +603,7 @@ impl<P: WorldPos3> SpatialQuery for BaryxSpatialQuery<'_, P> {
 
     fn carrier_transform(&self, carrier_id: CarrierId) -> Option<Affine3A> {
         let id = body_id_from_carrier_id(carrier_id);
-        if id.is_null() {
+        if id.is_null() || !self.view.is_body_enabled(id)? {
             return None;
         }
         match self.view.body_type(id)? {
@@ -714,8 +714,23 @@ mod tests {
         let tf = q.carrier_transform(carrier_id_for_body(kin_body)).unwrap();
         assert!(vec3_length(Vec3::from(tf.translation) - Vec3::new(1.0, 2.0, 3.0)) < 1e-6);
 
+        // Disabled / parked / quarantined bodies must drop carrier tracking until re-enabled.
+        let kin_carrier = carrier_id_for_body(kin_body);
+        world.set_body_enabled(kin_body, false).unwrap();
+        {
+            let view = world.sync_queries().unwrap();
+            let q = BaryxSpatialQuery::new(view);
+            assert!(q.carrier_transform(kin_carrier).is_none());
+        }
+        world.set_body_enabled(kin_body, true).unwrap();
+        {
+            let view = world.sync_queries().unwrap();
+            let q = BaryxSpatialQuery::new(view);
+            assert!(q.carrier_transform(kin_carrier).is_some());
+        }
+
         // Destroy and re-create in the same slot -> old generation must return None.
-        let stale = carrier_id_for_body(kin_body);
+        let stale = kin_carrier;
         world.destroy_body(kin_body).unwrap();
         let _reused = world
             .create_body(BodyDesc3d::kinematic_at(BaryxVec3::new(9.0, 0.0, 0.0)))
@@ -835,6 +850,13 @@ mod tests {
         };
         assert!((sh.distance - 2.8).abs() < 1e-3, "sh={sh:?}");
         assert!(vec3_length(sh.normal - Vec3::Y) < 1e-4);
+
+        // Verify lifetime covariance when the exclusion slice is created after the QueryView3d.
+        let q_cov = BaryxSpatialQuery::new(world.sync_queries().unwrap()).exclude_body(char_body);
+        let late_excluded = ragdoll_bodies;
+        let q_cov = q_cov.exclude_bodies(&late_excluded);
+        let hit_cov = q_cov.cast_ray(Vec3::Y * 3.0, Vec3::NEG_Y, 5.0).unwrap();
+        assert!((hit_cov.distance - 3.0).abs() < 1e-4, "hit_cov={hit_cov:?}");
     }
 
     #[test]

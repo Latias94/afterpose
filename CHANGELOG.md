@@ -5,10 +5,13 @@ and [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-30
+
 ### Changed
 
-- Upgraded `afterpose-baryx` to `baryx-3d` and `baryx-ragdoll` `0.6` (breaking public dependency bump; keeps MSRV `1.88` and `#![no_std]`): `solid_query_filter()` returns `QueryFilter3d<'static>`, `BaryxSpatialQuery::exclude_bodies(&'a [BodyId]) -> Self` is now infallible and borrows arbitrary-length exclusion slices without a four-body cap, and `read_articulated_ragdoll_transforms` / `capture_articulated_ragdoll` now accept generic `ArticulatedRagdoll3d<P>` across both `World3d` and `World3dF64`.
-- Simplified `baozi` dependency specs in `afterpose-baozi` to `"0.4"` and updated lockfiles (`verim` `0.4.2`, `bitflags` `2.13.3`, `flate2` `1.2.0`, `proc-macro2` `1.0.113`, `syn` `3.0.12`, `thiserror` `2.0.27`, `tokio` `1.55.1`, and docs site `astro` `7.5.4` / `@astrojs/starlight` `0.43.4`).
+- Upgraded `afterpose-baryx` to `baryx-3d` and `baryx-ragdoll` `0.6` (breaking public dependency bump; keeps `#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`, and MSRV `1.88`): `solid_query_filter()` returns `QueryFilter3d<'static>`, `BaryxSpatialQuery::exclude_bodies(&'a [BodyId]) -> Self` is now infallible and borrows arbitrary-length exclusion slices without a four-body cap, and `read_articulated_ragdoll_transforms` / `capture_articulated_ragdoll` accept generic `ArticulatedRagdoll3d<P>` across both `World3d` and `World3dF64`.
+- Reject disabled, parked, or quarantined bodies in `BaryxSpatialQuery::carrier_transform` via `is_body_enabled`, releasing moving-platform foot locks cleanly when a carrier is deactivated.
+- Simplified `afterpose-baozi`'s `baozi` dependency specifier to `"0.4"` and updated lockfiles across the workspace and docs site (`verim` `0.4.2`, `astro` `7.5.4`, `@astrojs/starlight` `0.43.4`).
 
 ## [0.4.0] - 2026-12-27
 
