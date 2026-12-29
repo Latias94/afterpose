@@ -99,7 +99,7 @@ pub fn capture_ragdoll_instance<P: WorldPos3>(
 #[cfg(feature = "articulation")]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "ragdoll", feature = "articulation"))))]
 pub fn read_articulated_ragdoll_transforms<P: WorldPos3>(
-    ragdoll: &ArticulatedRagdoll3d,
+    ragdoll: &ArticulatedRagdoll3d<P>,
     world: &World3dCore<P>,
     origin: P,
     ragdoll_to_skeleton: &[Option<BoneId>],
@@ -122,7 +122,7 @@ pub fn read_articulated_ragdoll_transforms<P: WorldPos3>(
 pub fn capture_articulated_ragdoll<P: WorldPos3>(
     skeleton: &Skeleton,
     pose: &mut Pose,
-    ragdoll: &ArticulatedRagdoll3d,
+    ragdoll: &ArticulatedRagdoll3d<P>,
     world: &World3dCore<P>,
     origin: P,
     ragdoll_to_skeleton: &[Option<BoneId>],

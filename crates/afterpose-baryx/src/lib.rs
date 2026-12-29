@@ -1,4 +1,4 @@
-//! Use Baryx 3D (`baryx-3d` 0.5) as the [`SpatialQuery`] backend for
+//! Use Baryx 3D (`baryx-3d` 0.6) as the [`SpatialQuery`] backend for
 //! [foot planting](afterpose::foot_ik) and environment probing.
 //!
 //! Borrow a coherent [`QueryView3d`] after [`World3d::step`](baryx_3d::World3d::step) or
@@ -82,9 +82,9 @@ use afterpose::{CarrierId, RaycastHit, SpatialQuery, SphereCastResult, Transform
 #[cfg(feature = "articulation")]
 use baryx_3d::QueryTarget3d;
 use baryx_3d::{
-    BodyId, BodyPose3d, BodyType, PhysicsError, Quat as BaryxQuat, QueryFilter3d, QueryView3d,
-    SensorMode, Shape3d, ShapeCastScratch3d, ShapeCastStatus, Sphere3d, Transform3,
-    Vec3 as BaryxVec3, WorldPos3, WorldShapeCastHit3d,
+    BodyId, BodyPose3d, BodyType, Quat as BaryxQuat, QueryFilter3d, QueryView3d, SensorMode,
+    Shape3d, ShapeCastScratch3d, ShapeCastStatus, Sphere3d, Transform3, Vec3 as BaryxVec3,
+    WorldPos3, WorldShapeCastHit3d,
 };
 use core::fmt;
 use glam::{Affine3A, Quat, Vec3};
@@ -115,7 +115,7 @@ pub const fn body_id_from_carrier_id(carrier_id: CarrierId) -> BodyId {
 /// Default solid-only query filter for foot planting and environment probing
 /// ([`QueryFilter3d::ALL`] with [`SensorMode::Exclude`]).
 #[inline]
-pub const fn solid_query_filter() -> QueryFilter3d {
+pub const fn solid_query_filter() -> QueryFilter3d<'static> {
     QueryFilter3d {
         sensor_mode: SensorMode::Exclude,
         ..QueryFilter3d::ALL
@@ -185,7 +185,7 @@ struct RawRayHit<P: WorldPos3> {
 #[doc(alias = "baryx")]
 pub struct BaryxSpatialQuery<'a, P: WorldPos3 = BaryxVec3> {
     view: QueryView3d<'a, P>,
-    filter: QueryFilter3d,
+    filter: QueryFilter3d<'a>,
     origin: P,
     #[cfg(feature = "articulation")]
     include_articulations: bool,
@@ -213,7 +213,7 @@ impl<'a, P: WorldPos3> BaryxSpatialQuery<'a, P> {
 
     /// Wrap a synchronized Baryx [`QueryView3d`] with an explicit [`QueryFilter3d`].
     #[inline]
-    pub fn with_filter(view: QueryView3d<'a, P>, filter: QueryFilter3d) -> Self {
+    pub fn with_filter(view: QueryView3d<'a, P>, filter: QueryFilter3d<'a>) -> Self {
         Self {
             view,
             filter,
@@ -242,12 +242,13 @@ impl<'a, P: WorldPos3> BaryxSpatialQuery<'a, P> {
         self
     }
 
-    /// Exclude up to 4 additional rigid bodies (for example attached ragdoll hitboxes) while
-    /// retaining any primary exclusion set via [`Self::exclude_body`].
+    /// Borrow an arbitrary slice of additional rigid bodies to exclude (for example a whole
+    /// `ragdoll.body_ids()` slice) while retaining any primary exclusion set via
+    /// [`Self::exclude_body`].
     #[inline]
-    pub fn exclude_bodies(mut self, bodies: &[BodyId]) -> Result<Self, PhysicsError> {
-        self.filter = self.filter.exclude_bodies(bodies)?;
-        Ok(self)
+    pub fn exclude_bodies(mut self, bodies: &'a [BodyId]) -> Self {
+        self.filter = self.filter.exclude_bodies(bodies);
+        self
     }
 
     /// Include reduced-coordinate `ArticulationTree` links alongside rigid bodies in ray and
@@ -265,7 +266,7 @@ impl<'a, P: WorldPos3> BaryxSpatialQuery<'a, P> {
 
     /// Return the active [`QueryFilter3d`].
     #[inline]
-    pub fn filter(&self) -> QueryFilter3d {
+    pub fn filter(&self) -> QueryFilter3d<'a> {
         self.filter
     }
 
@@ -789,15 +790,22 @@ mod tests {
             )
             .unwrap();
 
-        let ragdoll_a = world
-            .create_body(BodyDesc3d::dynamic_at(BaryxVec3::new(0.0, 0.6, 0.0)))
-            .unwrap();
-        world
-            .attach_shape(
-                ragdoll_a,
-                ShapeDesc3d::new(Shape3d::Sphere(Sphere3d::try_new(0.15).unwrap())),
-            )
-            .unwrap();
+        let ragdoll_bodies: [BodyId; 6] = core::array::from_fn(|i| {
+            let body = world
+                .create_body(BodyDesc3d::dynamic_at(BaryxVec3::new(
+                    0.0,
+                    0.4 + 0.1 * i as f32,
+                    0.0,
+                )))
+                .unwrap();
+            world
+                .attach_shape(
+                    body,
+                    ShapeDesc3d::new(Shape3d::Sphere(Sphere3d::try_new(0.15).unwrap())),
+                )
+                .unwrap();
+            body
+        });
 
         let floor = world
             .create_body(BodyDesc3d::static_at(BaryxVec3::new(0.0, -0.5, 0.0)))
@@ -814,9 +822,8 @@ mod tests {
         let view = world.sync_queries().unwrap();
         let q = BaryxSpatialQuery::new(view)
             .exclude_body(char_body)
-            .exclude_bodies(&[ragdoll_a])
-            .unwrap();
-        // Skips sensor at y=2, char_body at y=1.2, ragdoll_a at y=0.6 -> hits floor at y=0.
+            .exclude_bodies(&ragdoll_bodies);
+        // Skips sensor at y=2, char_body at y=1.2, and all 6 ragdoll bodies -> hits floor at y=0.
         let hit = q.cast_ray(Vec3::Y * 3.0, Vec3::NEG_Y, 5.0).unwrap();
         assert!((hit.distance - 3.0).abs() < 1e-4, "hit={hit:?}");
         assert!(vec3_length(hit.point) < 1e-4);
@@ -1221,6 +1228,66 @@ mod tests {
         inert.trigger_transition(&inert_cfg, &recover, None, None);
         inert.update_locals(&inert_cfg, &mut recover, None, 0.0);
         assert!(recover[0].translation.y < 1.5 && recover[0].translation.y > 0.5);
+    }
+
+    #[cfg(all(feature = "ragdoll", feature = "articulation", feature = "f64-world"))]
+    #[test]
+    fn f64_world_articulated_ragdoll_capture_rebases_cleanly() {
+        use crate::ragdoll::capture_articulated_ragdoll;
+        use afterpose::hit_reaction::RagdollSnapshot;
+        use alloc::vec;
+        use baryx_3d::{DVec3, World3dF64};
+        use baryx_ragdoll::{ArticulatedRagdoll3d, RagdollAsset3d};
+
+        let asset = RagdollAsset3d::humanoid_preset().unwrap();
+        let bone_count = asset.bones().len();
+
+        let mut sb = SkeletonBuilder::new(CoordSystem::RH_Y_UP);
+        let mut raw_ids = vec![0_u16; bone_count];
+        for (i, bone) in asset.bones().iter().enumerate() {
+            let parent = bone.parent.map(|p| raw_ids[p]);
+            raw_ids[i] = sb.add_bone(parent, verim_transform_to_afterpose(bone.bind_pose));
+        }
+        let (sk, remap) = sb.build().unwrap();
+        let map: alloc::vec::Vec<Option<afterpose::BoneId>> = raw_ids
+            .iter()
+            .map(|&idx| Some(remap.old_to_new[usize::from(idx)]))
+            .collect();
+
+        let origin = DVec3::new(50_000.0, 0.0, -50_000.0);
+        let mut world = World3dF64::new();
+        let spawn = BodyPose3d::new(
+            DVec3::new(origin.x, origin.y + 1.5, origin.z),
+            BaryxQuat::IDENTITY,
+        );
+        let ragdoll = ArticulatedRagdoll3d::spawn(&mut world, asset, spawn).unwrap();
+        for _ in 0..5 {
+            world.step(1.0 / 60.0).unwrap();
+        }
+
+        let mut pose = Pose::from_rest(&sk);
+        let mut snapshot = RagdollSnapshot::new(&sk);
+        let mut scratch_poses = vec![Transform3::IDENTITY; bone_count];
+        let mut scratch_transforms = vec![None; sk.len()];
+        let captured = capture_articulated_ragdoll(
+            &sk,
+            &mut pose,
+            &ragdoll,
+            &world,
+            origin,
+            &map,
+            &mut scratch_poses,
+            &mut scratch_transforms,
+            &mut snapshot,
+        )
+        .unwrap();
+        assert!(captured);
+        let root_pos = pose.local(map[0].unwrap()).translation;
+        assert!(
+            root_pos.x.abs() < 1e-2 && root_pos.z.abs() < 1e-2,
+            "{root_pos:?}"
+        );
+        assert!(root_pos.y < 1.5 && root_pos.y > 0.5, "{root_pos:?}");
     }
 
     #[test]

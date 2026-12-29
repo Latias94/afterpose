@@ -51,7 +51,7 @@ let hit = query.cast_ray(Vec3::Y * 2.0, Vec3::NEG_Y, 2.0).unwrap();
 assert!((hit.distance - 1.0).abs() < 1e-5);
 ```
 
-- `BaryxSpatialQuery::new(view)` defaults to `solid_query_filter()` (trigger sensors excluded). Exclude a character controller body and up to four ragdoll hitboxes via `.exclude_body(id)` and `.exclude_bodies(&[...])`.
+- `BaryxSpatialQuery::new(view)` defaults to `solid_query_filter()` (trigger sensors excluded). Exclude a character controller body and any borrowed slice of ragdoll hitboxes via `.exclude_body(id)` and `.exclude_bodies(ragdoll.body_ids())`.
 - Inside-solid ray starts (`started_inside`) recover the outward surface point and normal through `World3dCore::project_point`. Sphere sweeps map all five `ShapeCastStatus` states, skipping `Separating` overhead contacts so real floors beneath remain visible and returning `SphereCastResult::Unsupported` on unconfirmed `IterationCap` bounds.
 - Enable `f64-world` for `BaryxSpatialQueryF64::new(view).with_origin(sector_origin)` so casts and carrier transforms rebase in `f64` before narrowing to `f32`. Enable `articulation` to opt into `ArticulationTree` link hits via `.with_articulations(true)`, and `ragdoll` for zero-alloc `baryx-ragdoll` pose capture helpers.
 
