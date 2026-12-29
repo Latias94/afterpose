@@ -41,7 +41,7 @@ checksum = "5a7de6b57eacbfc41e2b56113b8ddc1e884ec7f65c10f8613d90923444f195bc"
 
 [[package]]
 name = "afterpose"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "bytemuck",
  "glam 0.34.4",
@@ -51,7 +51,7 @@ dependencies = [
 
 [[package]]
 name = "afterpose-baryx"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "afterpose",
  "allocation-counter",
@@ -62,7 +62,7 @@ dependencies = [
 
 [[package]]
 name = "afterpose-motion-matching"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "afterpose",
  "glam 0.34.4",
@@ -72,7 +72,7 @@ dependencies = [
 
 [[package]]
 name = "afterpose-rapier3d"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "afterpose",
  "glam 0.34.4",
@@ -81,7 +81,7 @@ dependencies = [
 
 [[package]]
 name = "afterpose-sandbox"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "afterpose",
  "afterpose-motion-matching",
@@ -107,7 +107,7 @@ dependencies = [
 
 [[package]]
 name = "afterpose-tests"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "afterpose",
  "afterpose-motion-matching",

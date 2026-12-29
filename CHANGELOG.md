@@ -5,6 +5,12 @@ and [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-30
+
+### Fixed
+
+- Restored Rust 1.85 MSRV compatibility in `afterpose::spring_bone` by replacing a Rust 1.88 `let`-chain in solver projection with a nested `if let`.
+
 ## [0.5.0] - 2026-12-30
 
 ### Changed
