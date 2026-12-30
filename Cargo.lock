@@ -305,9 +305,9 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
 name = "baryx-3d"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "06828ae501c391c05ac5fb568b938fc2c6f51c90dd5ec1e5d65d88961bd101d9"
+checksum = "e5033b6b4a5dc8e47650c7f48fb08fbcd608054add31082ddf4db654eaff320c"
 dependencies = [
  "baryx-core",
  "baryx-foundation",
@@ -316,18 +316,18 @@ dependencies = [
 
 [[package]]
 name = "baryx-core"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e62ef7f76abbfbf60de174986ed0390665ff2ac64683f2fa130af6ab98206f23"
+checksum = "f728fd0b6f2b80c54e87982d966a10f52ae3e4770024cf633a68d70bdb60236e"
 dependencies = [
  "baryx-foundation",
 ]
 
 [[package]]
 name = "baryx-foundation"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ce53cd68f0f5a0b964c8a5209dd4957de25a2d5cd5c5b243a2e7e53cf03833e"
+checksum = "48af30a7bd63b43ca0253f84514d57504694f849786c36c190d565545704feae"
 dependencies = [
  "blake3",
  "verim",
@@ -335,18 +335,18 @@ dependencies = [
 
 [[package]]
 name = "baryx-geom3d"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eac585ea0a2db3537b8d5746666f381e7b62d4aa11b574080b60bae2b8a04ad7"
+checksum = "2f8312e39651e01d13c118341112758ff0340a99068271b295d0a239d284d585"
 dependencies = [
  "baryx-foundation",
 ]
 
 [[package]]
 name = "baryx-ragdoll"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c4cff10c312ad36c43adf9169dd358df88388a56d074fa203bf86fc82ed34e3b"
+checksum = "2da30e9be3219e50420a82c4d19be5da9f881503a0c3c486257434cb0426acd8"
 dependencies = [
  "baryx-3d",
  "baryx-core",
@@ -3335,9 +3335,9 @@ dependencies = [
 
 [[package]]
 name = "verim"
-version = "0.4.2"
+version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5ebcdd61f6f51f5fdfb01198f4e974abaf5e147b9a161a24ef481d88c893380"
+checksum = "aba05e37c23e731cb3b9de23c0b895979bca01878b69eaa72b0037aa59e72433"
 
 [[package]]
 name = "version_check"

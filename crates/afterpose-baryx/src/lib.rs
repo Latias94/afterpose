@@ -1,4 +1,4 @@
-//! Use Baryx 3D (`baryx-3d` 0.6) as the [`SpatialQuery`] backend for
+//! Use Baryx 3D (`baryx-3d` 0.7) as the [`SpatialQuery`] backend for
 //! [foot planting](afterpose::foot_ik) and environment probing.
 //!
 //! Borrow a coherent [`QueryView3d`] after [`World3d::step`](baryx_3d::World3d::step) or
@@ -304,7 +304,9 @@ impl<'a, P: WorldPos3> BaryxSpatialQuery<'a, P> {
         // rigid solid (t == 0.0). `project_point` runs best-first BVH4 pruning in f64 with zero
         // allocations and tightens immediately on the containing solid.
         if body_id.is_some()
-            && let Ok(Some(proj)) = self.view.project_point(origin_p, f32::MAX, self.filter)
+            && let Ok(Some(proj)) = self
+                .view
+                .project_point(origin_p, f32::INFINITY, self.filter)
             && proj.inside
             && let Some(normal) = vec3_normalize_checked(to_glam_vec3(proj.normal))
         {
@@ -393,7 +395,9 @@ impl<'a, P: WorldPos3> BaryxSpatialQuery<'a, P> {
                         hit.status,
                         ShapeCastStatus::InitialOverlap | ShapeCastStatus::ZeroMotion
                     )
-                    && let Ok(Some(proj)) = self.view.project_point(origin_p, f32::MAX, self.filter)
+                    && let Ok(Some(proj)) =
+                        self.view
+                            .project_point(origin_p, f32::INFINITY, self.filter)
                     && let Some(n) = vec3_normalize_checked(to_glam_vec3(proj.normal))
                 {
                     let proj_pt = to_glam_vec3(proj.point.sub_to_f32(self.origin));
