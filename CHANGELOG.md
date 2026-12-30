@@ -5,6 +5,8 @@ and [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-30
+
 ### Changed
 
 - Upgraded `afterpose-baryx` to `baryx-3d` and `baryx-ragdoll` `0.7` (breaking public dependency bump; keeps `#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`, and MSRV `1.88`), adopting `f32::INFINITY` unbounded `project_point` recovery and updated lockfiles (`verim` `0.4.3`, docs site `astro` `7.5.5`).
