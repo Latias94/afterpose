@@ -5,6 +5,10 @@ and [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Upgraded `afterpose-baryx` to `baryx-3d` and `baryx-ragdoll` `0.8` (breaking public dependency bump; keeps `#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`, and MSRV `1.88`), preserving convex exit-surface ray hits when callers opt into `treat_convex_as_solid = false` under `baryx 0.8`'s updated `started_inside` semantics, and refreshed workspace and docs lockfiles (`verim` `0.4.4`, `wasm-bindgen` `0.2.132`, `serde_json` `1.0.158`, `astro` `7.5.8`).
+
 ## [0.6.0] - 2026-12-30
 
 ### Changed

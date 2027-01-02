@@ -1,4 +1,4 @@
-//! Use Baryx 3D (`baryx-3d` 0.7) as the [`SpatialQuery`] backend for
+//! Use Baryx 3D (`baryx-3d` 0.8) as the [`SpatialQuery`] backend for
 //! [foot planting](afterpose::foot_ik) and environment probing.
 //!
 //! Borrow a coherent [`QueryView3d`] after [`World3d::step`](baryx_3d::World3d::step) or
@@ -38,9 +38,11 @@
 //!   allocations. Only a separating initial contact that requires re-querying behind an
 //!   overhead grazing surface allocates if more than 16 hits spill past Baryx's inline buffer.
 //! - **Ray starting inside a solid (`t == 0.0`)**: When `WorldRayHit3d::started_inside` is
-//!   set, the adapter calls [`baryx_3d::World3dCore::project_point`] to recover the true outward
-//!   surface point and unit normal, falling back to the hit normal or `-unit_dir` only if no
-//!   valid interior projection exists.
+//!   set under `treat_convex_as_solid = true` (the default), the adapter calls
+//!   [`baryx_3d::World3dCore::project_point`] to recover the true outward surface point and
+//!   unit normal, falling back to the hit normal or `-unit_dir` only if no valid interior
+//!   projection exists. When the caller explicitly configures `treat_convex_as_solid = false`,
+//!   convex exit hits (`t > 0.0`) are preserved verbatim without overriding them to `t == 0.0`.
 //! - **Five-state [`ShapeCastStatus`] mapping**:
 //!   - [`ShapeCastStatus::Hit`] -> [`SphereCastResult::Hit`] at `precise_fraction * max_distance`.
 //!   - [`ShapeCastStatus::InitialOverlap`] / [`ShapeCastStatus::ZeroMotion`] ->
@@ -337,7 +339,7 @@ impl<'a, P: WorldPos3> BaryxSpatialQuery<'a, P> {
         max_distance: f32,
         hit: RawRayHit<P>,
     ) -> Option<RaycastHit> {
-        if hit.started_inside {
+        if hit.started_inside && self.filter.treat_convex_as_solid && hit.t == 0.0 {
             return self.recover_inside_hit(origin_p, hit.normal, unit_dir, hit.body_id);
         }
         if !hit.t.is_finite() || hit.t < 0.0 {
@@ -889,6 +891,26 @@ mod tests {
             "{hit:?}"
         );
         assert!(vec3_length(hit.normal - Vec3::NEG_X) < 1e-4, "{hit:?}");
+
+        // Opting into `treat_convex_as_solid = false` preserves the true exit hit (`t > 0.0`)
+        // even though baryx 0.8 reports `started_inside = true` on interior exits.
+        let exit_filter = QueryFilter3d {
+            treat_convex_as_solid: false,
+            ..solid_query_filter()
+        };
+        let q_exit = BaryxSpatialQuery::with_filter(world.sync_queries().unwrap(), exit_filter);
+        let exit_hit = q_exit
+            .cast_ray(Vec3::new(2.7, 1.0, 0.0), Vec3::Y, 3.0)
+            .expect("convex exit hit");
+        assert!((exit_hit.distance - 1.0).abs() < 1e-4, "{exit_hit:?}");
+        assert!(
+            vec3_length(exit_hit.point - Vec3::new(2.7, 2.0, 0.0)) < 1e-4,
+            "{exit_hit:?}"
+        );
+        assert!(
+            vec3_length(exit_hit.normal - Vec3::Y) < 1e-4,
+            "{exit_hit:?}"
+        );
     }
 
     #[test]
