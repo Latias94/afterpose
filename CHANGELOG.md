@@ -5,9 +5,12 @@ and [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.0] - 2027-01-02
+
 ### Changed
 
-- Upgraded `afterpose-baryx` to `baryx-3d` and `baryx-ragdoll` `0.8` (breaking public dependency bump; keeps `#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`, and MSRV `1.88`), preserving convex exit-surface ray hits when callers opt into `treat_convex_as_solid = false` under `baryx 0.8`'s updated `started_inside` semantics, and refreshed workspace and docs lockfiles (`verim` `0.4.4`, `wasm-bindgen` `0.2.132`, `serde_json` `1.0.158`, `astro` `7.5.8`).
+- **Baryx 0.8 upgrade (breaking public dependency)**: Upgraded `afterpose-baryx` from `baryx-3d` / `baryx-ragdoll` `0.7` to `0.8` (retaining `#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`, and MSRV `1.88`) and synchronized lockfiles with `verim` `0.4.4`; hosts using `afterpose-baryx` should bump `baryx-3d` (and optional `baryx-ragdoll`) to `0.8`.
+- **Convex exit-ray fidelity**: Tightened `BaryxSpatialQuery` inside-solid recovery to `started_inside && treat_convex_as_solid && t == 0.0` so custom filters opting into `treat_convex_as_solid = false` preserve true convex exit hits (`t > 0.0`) under `baryx 0.8`'s updated `started_inside` semantics.
 
 ## [0.6.0] - 2026-12-30
 

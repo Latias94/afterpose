@@ -16,12 +16,12 @@ Choose at least one of `std`, `libm` or `deterministic`. Disabling every math ba
 
 ## Feature unification
 
-`afterpose-motion-matching` exposes `std`, `libm`, `deterministic` and `serde` and forwards them to core. Enable its own `serde` flag to serialize matcher state. `afterpose-rapier3d` requires `std`. You can still combine that adapter with deterministic core math.
+`afterpose-motion-matching` exposes `std`, `libm`, `deterministic` and `serde` and forwards them to core. Enable its own `serde` flag to serialize matcher state. `afterpose-baryx` supports `no_std` + `alloc` (`default-features = false`) alongside `deterministic`, `f64-world`, `articulation` and `ragdoll`. `afterpose-rapier3d` requires `std`, and can still combine with deterministic core math.
 
 ```toml
 [dependencies]
-afterpose = { version = "0.6", features = ["deterministic", "bytemuck"] }
-afterpose-rapier3d = "0.6"
+afterpose = { version = "0.7", features = ["deterministic", "bytemuck"] }
+afterpose-rapier3d = "0.7"
 ```
 
 ## Keep the renderer's math layout

@@ -11,17 +11,17 @@ In `Cargo.toml`, use the same `glam` minor version as the library so vectors and
 
 ```toml
 [dependencies]
-afterpose = "0.6"
+afterpose = "0.7"
 glam = "0.34"
 
 # Optional pose search
-afterpose-motion-matching = "0.6"
+afterpose-motion-matching = "0.7"
 
 # Optional physics integration (Baryx 3D or Rapier 3D)
-afterpose-baryx = "0.6"
+afterpose-baryx = "0.7"
 baryx-3d = "0.8"
 
-afterpose-rapier3d = "0.6"
+afterpose-rapier3d = "0.7"
 rapier3d = { version = "0.36", default-features = false, features = ["dim3", "f32", "std"] }
 ```
 
@@ -44,8 +44,8 @@ Use this dependency set in place of the first one. Supply an allocator in the fi
 
 ```toml
 [dependencies]
-afterpose = { version = "0.6", default-features = false, features = ["deterministic", "serde"] }
-afterpose-motion-matching = { version = "0.6", default-features = false, features = ["deterministic"] }
+afterpose = { version = "0.7", default-features = false, features = ["deterministic", "serde"] }
+afterpose-motion-matching = { version = "0.7", default-features = false, features = ["deterministic"] }
 glam = { version = "0.34", default-features = false }
 ```
 

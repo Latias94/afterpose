@@ -152,6 +152,7 @@ Borrow a [read-only query view](../../solvers/rapier3d-and-custom-physics/) afte
 
 | Host access | Integration | Stable identity |
 | --- | --- | --- |
+| Baryx 3D (`afterpose-baryx`) | `afterpose_baryx::BaryxSpatialQuery::new(world.sync_queries()?)` (or `BaryxSpatialQueryF64` with `f64-world`) | `carrier_id_for_body` and `body_id_from_carrier_id` pack generational `BodyId::raw()`; disabled, parked, quarantined or destroyed bodies return `None`. |
 | Direct Rapier query pipeline | `afterpose_rapier3d::RapierSpatialQuery::new(filtered_pipeline)` | `carrier_id_for_body` and `body_handle_from_carrier_id` convert between `RigidBodyHandle` and `CarrierId`. Validate the decoded handle against the live body set. |
 | Engine `PhysicsWorld` facade | Implement `SpatialQuery` on a short-lived borrow | Use `CarrierId(entity_bits)` including the generation. Return `None` when the entity has gone away. |
 

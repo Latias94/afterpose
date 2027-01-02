@@ -42,7 +42,7 @@ The minimum supported Rust version (MSRV) is **1.85** for `afterpose` and `after
 
 `afterpose-rapier3d` streams filtered BVH candidates without heap allocation. Ray and sphere casts against `Ball`, `Capsule` and `HalfSpace` use analytic intersections, including initial penetration. `Cuboid` initial contacts are also analytic. Other paths, including separated sphere sweeps against cuboids, can invoke allocating Parry routines. Custom filters and dispatchers have their own allocation costs.
 
-### New solver modules (v0.2.0)
+### Retargeting, warping & hit reaction
 
 - [`afterpose::retarget`](https://frankorz.com/afterpose/solvers/retargeting/) transfers motion across skeletons with different proportions, rest poses and handedness. Share a `RetargetMap` per rig pair and reuse `RetargetScratch` for allocation-free `retarget_pose` calls with optional limb IK.
 - [`afterpose::warping`](https://frankorz.com/afterpose/solvers/warping/) adjusts the root to land at a world target, turns the pelvis toward travel and scales stride to match speed. Apply foot locks last.
@@ -63,7 +63,7 @@ The minimum supported Rust version (MSRV) is **1.85** for `afterpose` and `after
 
 > **Note:** Either `std` or `libm` (`deterministic`) must be enabled. For `#![no_std]` or cross-platform rollback netcode:
 > ```toml
-> afterpose = { version = "0.6", default-features = false, features = ["deterministic", "serde"] }
+> afterpose = { version = "0.7", default-features = false, features = ["deterministic", "serde"] }
 > ```
 
 ### Replay and snapshot contracts
